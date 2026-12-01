@@ -17,6 +17,7 @@ main{max-width:720px;margin:0 auto;padding:18px 16px 60px}
 h2{margin:0 0 6px;font-size:1.2rem}
 p.lead{margin:0 0 14px;color:var(--muted)}
 label.f{display:flex;flex-direction:column;gap:4px;font-size:.9rem;font-weight:700;margin-bottom:14px}
+textarea.just{width:100%;min-height:90px;resize:vertical;font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px}
 input[type=text]{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px;min-height:44px}
 fieldset{border:1px solid var(--line);border-radius:10px;margin:0 0 14px;padding:10px 14px}
 legend{font-weight:700;font-size:.9rem;padding:0 6px}
@@ -216,6 +217,7 @@ async function carrega() {
         return `<label class="op"><input type="checkbox" name="d" value="${d.data}"${marc('datas', d.data)}><span><b>${br(d.data)}</b> <small>(${DIAS[dt.getDay()]})${d.rotulo ? ' · ' + esc(d.rotulo) : ''}</small></span></label>`;
       }).join('')}</fieldset>
       <fieldset><legend>Onde podemos escalar você?</legend>${q.funcoes.map(f => `<label class="op"><input type="checkbox" name="f" value="${esc(f)}"${marc('funcoes', f)}><span>${esc(f)}</span></label>`).join('')}</fieldset>
+      <fieldset><legend>Justifique sua ausência na escala deste mês</legend><textarea class="just" id="q-just" maxlength="600" placeholder="Se não puder servir em algum domingo (ou no mês todo), conte o motivo aqui.">${esc((ant && ant.justificativa) || '')}</textarea><p class="hint" style="margin:6px 0 0">O pastor poderá entrar em contato com você.</p></fieldset>
       <button class="primary" type="submit">${ant ? 'Enviar de novo' : 'Enviar'}</button>
     </form>
     <div id="q-msg"></div>`;
@@ -223,11 +225,12 @@ async function carrega() {
     e.preventDefault();
     const datas = [...document.querySelectorAll('input[name=d]:checked')].map(i => i.value);
     const funcoes = [...document.querySelectorAll('input[name=f]:checked')].map(i => i.value);
-    if (!datas.length) { msg('#q-msg', 'Marque pelo menos um dia.', 'err'); return; }
-    if (!funcoes.length) { msg('#q-msg', 'Marque pelo menos uma função.', 'err'); return; }
+    const justificativa = ($('#q-just').value || '').trim().slice(0, 600);
+    if (!datas.length && !justificativa) { msg('#q-msg', 'Marque pelo menos um dia ou escreva a justificativa da sua ausência.', 'err'); return; }
+    if (datas.length && !funcoes.length) { msg('#q-msg', 'Marque pelo menos uma função.', 'err'); return; }
     const b = $('#f-q button'); b.disabled = true; msg('#q-msg', 'Enviando…');
     try {
-      await setDoc(doc(db, 'respostas', id), { mes: q.mes, chave: PERFIL.uid, uid: PERFIL.uid, nome: PERFIL.nome, datas, funcoes, atualizado: serverTimestamp() });
+      await setDoc(doc(db, 'respostas', id), { mes: q.mes, chave: PERFIL.uid, uid: PERFIL.uid, nome: PERFIL.nome, datas, funcoes, justificativa, atualizado: serverTimestamp() });
       msg('#q-msg', `✅ Obrigado, <b>${esc(PERFIL.nome.split(' ')[0])}</b>! Sua disponibilidade para ${esc(nomeMes(q.mes))} foi registrada.`, 'ok');
     } catch (err) { msg('#q-msg', 'Não consegui enviar agora (o prazo pode ter terminado). Tente de novo ou fale com o líder.', 'err'); }
     b.disabled = false;

@@ -181,6 +181,16 @@ table.r th{background:var(--soft)}
     <label>Abre em<input type="date" id="q-abre"></label>
     <label>Fecha em<input type="date" id="q-fecha"></label>
   </div>
+  <div id="q-disp" class="hidden" style="margin:12px 0 4px;padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--soft)">
+    <div style="font-weight:800;margin-bottom:8px">Disponibilidade para a equipe: <span id="q-status"></span></div>
+    <div class="row">
+      <label>Deixar aberto até<input type="date" id="q-ate"></label>
+      <button type="button" class="primary" id="q-abrir">🔓 Deixar disponível</button>
+      <button type="button" id="q-fechar">🔒 Tirar de disponibilidade</button>
+    </div>
+    <p class="hint" style="margin:8px 0 0">Use para estender o prazo quando alguém não conseguiu responder a tempo, ou para encerrar antes. Vale na hora, sem precisar salvar o resto.</p>
+    <div id="q-disp-msg"></div>
+  </div>
   <h3 class="sub">Dias da semana com escala</h3>
   <p class="hint" style="margin:0">Marque os dias da semana em que haverá culto com escala neste mês. A lista de datas abaixo é criada sozinha. Depois você pode desmarcar uma data ou dar uma descrição a ela.</p>
   <div class="qsem" id="q-sem"></div>
@@ -322,9 +332,9 @@ async function entrouComo(u) {
   if (!u) { show('v-login'); return; }
   if (ehDono) {
     if (!u.emailVerified) { $('#ver-email').textContent = u.email; show('v-verificar'); return; }
-    show('v-aprov', 'v-equipe', 'v-gerais');
+    show('v-aprov', 'v-equipe', 'v-quest', 'v-escala', 'v-gerais');
     await carregaPendentes();
-    carregaGerais();
+    carregaGerais(); iniciaQuest(); iniciaEscala();
     return;
   }
   show('v-somente'); /* líderes e membros usam a página Login */
@@ -600,7 +610,15 @@ function iniciaQuest() {
     const link = SITE + 'escala.html';
     try { await navigator.clipboard.writeText(link); msg('#q-msg', 'Link copiado: ' + esc(link), 'ok'); } catch (e) { prompt('Copie o link:', link); }
   };
-  carregaQuest();
+  /* abre no mês atual enquanto a escala dele não terminou (é quando o líder monta a escala com as respostas) */
+  (async () => {
+    const hoje = ymdL(new Date()), atual = hoje.slice(0, 7);
+    try {
+      const s = await getDoc(doc(db, 'questionarios', atual));
+      if (s.exists() && (s.data().datas || []).some(x => x.data >= hoje)) $('#q-mes').value = atual;
+    } catch (e) {}
+    carregaQuest();
+  })();
 }
 
 async function carregaQuest() {
@@ -620,6 +638,39 @@ async function carregaQuest() {
   desenhaSem(); desenhaDatas();
   if (!q) { $('#q-quadro').innerHTML = '<p class="hint">O quadro aparece quando o questionário estiver salvo.</p>'; qQuadro = null; }
   if (q) carregaRespostas(mes); else $('#q-resp').innerHTML = '<p class="hint">Este mês ainda não tem questionário salvo.</p>';
+  mostraDisp(q);
+}
+/* abrir / fechar / estender o questionário na hora */
+function mostraDisp(q) {
+  $('#q-disp').classList.toggle('hidden', !q); if (!q) return;
+  const agora = new Date(), ab = q.abreTs && q.abreTs.toDate(), fe = q.fechaTs && q.fechaTs.toDate();
+  const aberto = ab && fe && agora >= ab && agora <= fe;
+  $('#q-status').innerHTML = aberto ? `<span style="color:var(--green)">🟢 aberto até ${brD(q.fecha)}</span>`
+    : (ab && agora < ab ? `🟡 abre em ${brD(q.abre)}` : `🔴 fechado${q.fecha ? ' desde ' + brD(q.fecha) : ''}`);
+  const d = new Date(); d.setDate(d.getDate() + 7);
+  if (!$('#q-ate').value || $('#q-ate').value < ymdL(new Date())) $('#q-ate').value = aberto && q.fecha > ymdL(d) ? q.fecha : ymdL(d);
+  $('#q-abrir').onclick = async () => {
+    const ate = $('#q-ate').value, hoje = ymdL(new Date());
+    if (!ate || ate < hoje) { msg('#q-disp-msg', 'Escolha uma data a partir de hoje.', 'err'); return; }
+    const abre = q.abre && q.abre <= hoje ? q.abre : hoje;
+    try {
+      await updateDoc(doc(db, 'questionarios', $('#q-mes').value), { abre, fecha: ate, abreTs: Timestamp.fromDate(new Date(abre + 'T00:00:00')), fechaTs: Timestamp.fromDate(new Date(ate + 'T23:59:59')), atualizado: serverTimestamp() });
+      $('#q-abre').value = abre; $('#q-fecha').value = ate;
+      msg('#q-disp-msg', `✅ Questionário disponível para a equipe até ${brD(ate)}.`, 'ok');
+      mostraDisp({ ...q, abre, fecha: ate, abreTs: Timestamp.fromDate(new Date(abre + 'T00:00:00')), fechaTs: Timestamp.fromDate(new Date(ate + 'T23:59:59')) });
+    } catch (e) { msg('#q-disp-msg', 'Não consegui: ' + esc(e.code || e.message), 'err'); }
+  };
+  $('#q-fechar').onclick = async () => {
+    if (!confirm('Tirar o questionário de disponibilidade agora? A equipe não vai mais conseguir responder (as respostas já enviadas ficam guardadas).')) return;
+    const hoje = ymdL(new Date()), agoraTs = Timestamp.fromDate(new Date(Date.now() - 1000));
+    const abre = q.abre && q.abre <= hoje ? q.abre : hoje;
+    try {
+      await updateDoc(doc(db, 'questionarios', $('#q-mes').value), { abre, fecha: hoje, abreTs: Timestamp.fromDate(new Date(abre + 'T00:00:00')), fechaTs: agoraTs, atualizado: serverTimestamp() });
+      $('#q-abre').value = abre; $('#q-fecha').value = hoje;
+      msg('#q-disp-msg', '🔒 Questionário fechado. Ninguém mais consegue responder.', 'ok');
+      mostraDisp({ ...q, abre, fecha: hoje, abreTs: Timestamp.fromDate(new Date(abre + 'T00:00:00')), fechaTs: agoraTs });
+    } catch (e) { msg('#q-disp-msg', 'Não consegui: ' + esc(e.code || e.message), 'err'); }
+  };
 }
 function desenhaDatas() {
   $('#q-datas').innerHTML = qDatas.map((d, i) => {
@@ -655,7 +706,16 @@ async function carregaRespostas(mes) {
   $('#q-resp').innerHTML = '<p class="hint">Carregando…</p>';
   try {
     const [rs, ms, qs] = await Promise.all([getDocs(query(collection(db, 'respostas'), where('mes', '==', mes))), getDocs(collection(db, 'membros')), getDoc(doc(db, 'questionarios', mes))]);
-    const resp = rs.docs.map(d => d.data()).sort((a, b) => a.nome.localeCompare(b.nome, 'pt'));
+    let resp = rs.docs.map(d => d.data());
+    /* dependentes: quando um responsável marca a função do filho (ex.: Priscila/Cássio + Bateria = Luca), vira uma resposta em nome do filho */
+    let deps = {}; try { const s = await getDoc(doc(db, 'lembretes', 'dependentes')); if (s.exists()) deps = s.data().mapa || {}; } catch (e) {}
+    const filhos = {};
+    resp = resp.map(r => { const dep = deps[normN(r.nome).split(' ')[0]]; if (!dep || !r.funcoes.includes(dep.funcao)) return r;
+      const f = filhos[dep.nome] = filhos[dep.nome] || { nome: dep.nome, chave: 'dep:' + normN(dep.nome), datas: [], funcoes: [dep.funcao], via: [] };
+      r.datas.forEach(d => { if (!f.datas.includes(d)) f.datas.push(d); }); f.via.push(r.nome.split(' ')[0]);
+      return { ...r, funcoes: r.funcoes.filter(x => x !== dep.funcao) }; }).filter(r => r.funcoes.length || r.justificativa || !r.datas.length);
+    Object.values(filhos).forEach(f => { f.datas.sort(); resp.push(f); });
+    resp.sort((a, b) => a.nome.localeCompare(b.nome, 'pt'));
     const membros = ms.docs.map(d => ({ chave: d.id, nome: d.data().nome })).sort((a, b) => a.nome.localeCompare(b.nome, 'pt'));
     const q = qs.exists() ? qs.data() : { datas: [] };
     const faltam = membros.filter(m => !resp.some(r => r.chave === m.chave));
@@ -665,7 +725,7 @@ async function carregaRespostas(mes) {
       <p><b>${resp.length}</b> de <b>${membros.length}</b> pessoas cadastradas responderam.</p>
       <table class="r"><thead><tr><th>Dia</th><th>Quem pode (e onde)</th></tr></thead><tbody>${porData}</tbody></table>
       <h3 class="sub">Por pessoa</h3>
-      <table class="r"><thead><tr><th>Nome</th><th>Dias</th><th>Funções</th></tr></thead><tbody>${resp.map(r => `<tr><td>${esc(r.nome)}</td><td>${r.datas.map(brD).join(', ')}</td><td>${esc(r.funcoes.join(', '))}</td></tr>`).join('') || '<tr><td colspan="3" class="hint">Nenhuma resposta ainda.</td></tr>'}</tbody></table>
+      <table class="r"><thead><tr><th>Nome</th><th>Dias</th><th>Funções</th><th>Justificativa de ausência</th></tr></thead><tbody>${resp.map(r => `<tr><td>${esc(r.nome)}</td><td>${r.datas.map(brD).join(', ') || '<span class="hint">nenhum</span>'}</td><td>${esc(r.funcoes.join(', '))}</td><td>${r.justificativa ? '📝 ' + esc(r.justificativa) : ''}</td></tr>`).join('') || '<tr><td colspan="4" class="hint">Nenhuma resposta ainda.</td></tr>'}</tbody></table>
       <h3 class="sub">Ainda não responderam (${faltam.length})</h3>
       <p>${faltam.map(m => esc(m.nome)).join(', ') || '<span class="hint">Todos os cadastrados já responderam.</span>'}</p>`;
     const pessoas = [...resp.map(r => ({ nome: r.nome, datas: r.datas, funcoes: r.funcoes })), ...faltam.map(m => ({ nome: m.nome, datas: null, funcoes: [] }))];
@@ -761,7 +821,11 @@ async function dadosLembretes(d) {
   const itensLig = itens.map(it => ({ ...it, m: acha(it.n) }));
   const pessoas = {};
   itensLig.forEach(it => { if (!it.m) return; const p = pessoas[it.m.id] = pessoas[it.m.id] || { nome: it.m.nome, email: it.m.email, whatsapp: it.m.whatsapp || '', nomeNaEscala: it.n, funcoes: [] }; if (!p.funcoes.includes(it.f)) p.funcoes.push(it.f); });
-  return { data: d, dataBr: brDt(d), pessoas: Object.values(pessoas), semConta: itensLig.filter(it => !it.m).map(it => ({ n: it.n, f: it.f })), itensLig, membros, lig };
+  /* contatos manuais (quem ainda não tem cadastro no Login): lembretes/manuais.mapa = { nomeNaEscalaNormalizado: { nome, whatsapp } } */
+  let manuais = {}; try { const s = await getDoc(doc(db, 'lembretes', 'manuais')); if (s.exists()) manuais = s.data().mapa || {}; } catch (e) {}
+  itensLig.forEach(it => { if (it.m) return; const c = manuais[normN(it.n)]; if (!c || !c.whatsapp) return; it.manual = true;
+    const p = pessoas['manual:' + normN(it.n)] = pessoas['manual:' + normN(it.n)] || { nome: c.nome || it.n, email: c.email || '', whatsapp: c.whatsapp, nomeNaEscala: it.n, funcoes: [], manual: true }; if (!p.funcoes.includes(it.f)) p.funcoes.push(it.f); });
+  return { data: d, dataBr: brDt(d), pessoas: Object.values(pessoas), semConta: itensLig.filter(it => !it.m && !it.manual).map(it => ({ n: it.n, f: it.f })), itensLig, membros, lig };
 }
 /* usado pela tarefa semanal de terça: devolve quem recebe o lembrete do próximo domingo */
 window.lembretesDomingo = async d => { const r = await dadosLembretes(d); return { data: r.data, dataBr: r.dataBr, pessoas: r.pessoas, semConta: r.semConta }; };
