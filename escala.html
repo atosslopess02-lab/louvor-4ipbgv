@@ -217,7 +217,7 @@ async function carrega() {
         return `<label class="op"><input type="checkbox" name="d" value="${d.data}"${marc('datas', d.data)}><span><b>${br(d.data)}</b> <small>(${DIAS[dt.getDay()]})${d.rotulo ? ' · ' + esc(d.rotulo) : ''}</small></span></label>`;
       }).join('')}</fieldset>
       <fieldset><legend>Onde podemos escalar você?</legend>${q.funcoes.map(f => `<label class="op"><input type="checkbox" name="f" value="${esc(f)}"${marc('funcoes', f)}><span>${esc(f)}</span></label>`).join('')}</fieldset>
-      <fieldset><legend>Justifique sua ausência na escala deste mês</legend><textarea class="just" id="q-just" maxlength="600" placeholder="Se não puder servir em algum domingo (ou no mês todo), conte o motivo aqui.">${esc((ant && ant.justificativa) || '')}</textarea><p class="hint" style="margin:6px 0 0">O pastor poderá entrar em contato com você.</p></fieldset>
+      <fieldset><legend>Justifique sua ausência na escala deste mês</legend><textarea class="just" id="q-just" maxlength="600" placeholder="Se não puder servir este mês, conte o motivo aqui.">${esc((ant && ant.justificativa) || '')}</textarea><p class="hint" style="margin:6px 0 0">O pastor poderá entrar em contato com você.</p></fieldset>
       <button class="primary" type="submit">${ant ? 'Enviar de novo' : 'Enviar'}</button>
     </form>
     <div id="q-msg"></div>`;
