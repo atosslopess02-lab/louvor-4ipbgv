@@ -226,6 +226,7 @@ footer{padding:40px 0 50px;color:var(--muted);font-size:.88rem}
     <thead><tr><th>Data</th><th>Culto</th><th>Músicas</th></tr></thead>
     <tbody id="hist-body"></tbody>
   </table></div>
+  <p class="cflink" id="hist-mais-wrap" hidden><a href="#historico" id="hist-mais" role="button" aria-controls="hist-body" aria-expanded="false"></a></p>
 </section>
 </main>
 <footer><div class="wrap" id="foot"></div></footer>
@@ -337,9 +338,53 @@ document.getElementById('top').innerHTML = U.top.map(r => `<li><span>${esc(r.t)}
 document.getElementById('paradas').innerHTML = DATA.musicas.filter(m=>m.st==='Parada').sort((a,b)=>a.lastIso.localeCompare(b.lastIso)).slice(0,10)
   .map(m => `<li><span class="moment">desde ${m.last}</span><span><span class="songname">${esc(m.t)}</span>${songLinks(m.t)}</span></li>`).join('');
 
-/* Histórico */
-document.getElementById('hist-body').innerHTML = DATA.historico.slice().reverse().map(c =>
-  `<tr><td>${c.d}</td><td>${esc(c.c)}</td><td>${c.ms.map(esc).join(' · ')}</td></tr>`).join('');
+/* Histórico — montado sozinho: histórico fixo + repertórios publicados no painel cujo domingo já passou.
+   Mostra os 2 últimos domingos; o botão abre a lista inteira. */
+{
+  /* "hoje" no horário de Brasília (um domingo vira histórico no dia seguinte) */
+  let hojeBR;
+  try { hojeBR = new Intl.DateTimeFormat('en-CA', {timeZone:'America/Sao_Paulo', year:'numeric', month:'2-digit', day:'2-digit'}).format(new Date()); } catch (e) {}
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(hojeBR || '')) { const t = new Date(); hojeBR = t.getFullYear()+'-'+String(t.getMonth()+1).padStart(2,'0')+'-'+String(t.getDate()).padStart(2,'0'); }
+  /* o histórico fixo guarda só "DD/MM": o ano vem do fim do período (uso.periodo) e volta um ano quando o mês "sobe" de trás para frente */
+  const anoFim = +((String((DATA.uso||{}).periodo||'').match(/(\d{4})\s*$/) || String(DATA.atualizado||'').match(/(\d{4})\s*$/) || [0, hojeBR.slice(0,4)])[1]);
+  const fixo = (DATA.historico || []).slice();
+  let ano = anoFim, mesSeg = 13;
+  for (let i = fixo.length - 1; i >= 0; i--) {
+    const [dd, mm] = String(fixo[i].d).split('/').map(Number);
+    if (mm > mesSeg) ano--;
+    mesSeg = mm;
+    fixo[i] = { iso: ano + '-' + String(mm).padStart(2,'0') + '-' + String(dd).padStart(2,'0'), c: fixo[i].c, ms: fixo[i].ms || [] };
+  }
+  const porData = {};
+  fixo.forEach(c => (porData[c.iso] = porData[c.iso] || []).push({ c: c.c, ms: c.ms }));
+  const doRep = cultos => (cultos || []).map(s => ({ c: s.culto, ms: [...new Set((s.itens || []).map(i => i.t).filter(t => t && t !== 'Tríplice Amém'))] })).filter(s => s.ms.length);
+  const publicados = DATA.publicados || [];
+  Object.keys(DATA.repertorios || {}).forEach(d => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || d >= hojeBR) return;     /* o domingo de hoje/futuro fica em "Próximo domingo" */
+    if (porData[d] && !publicados.includes(d)) return;               /* o painel (online) substitui o fixo da mesma data */
+    const rows = doRep(DATA.repertorios[d]);
+    if (rows.length) porData[d] = rows;
+  });
+  const domingos = Object.keys(porData).filter(d => d < hojeBR).sort().reverse();
+  const anoHoje = hojeBR.slice(0,4);
+  const dataBr = d => d.slice(8,10) + '/' + d.slice(5,7) + (d.slice(0,4) !== anoHoje ? '/' + d.slice(0,4) : '');
+  const hb = document.getElementById('hist-body'), wrap = document.getElementById('hist-mais-wrap'), btn = document.getElementById('hist-mais');
+  let tudo = false;
+  const renderHist = () => {
+    hb.innerHTML = (tudo ? domingos : domingos.slice(0,2)).map(d => porData[d].map(c =>
+      `<tr><td>${dataBr(d)}</td><td>${esc(c.c)}</td><td>${c.ms.map(esc).join(' · ')}</td></tr>`).join('')).join('');
+    btn.textContent = tudo ? '🔼 Mostrar menos' : `📚 Ver histórico inteiro (${domingos.length} domingos)`;
+    btn.setAttribute('aria-expanded', tudo ? 'true' : 'false');
+  };
+  if (domingos.length > 2) {
+    wrap.hidden = false;
+    btn.addEventListener('click', e => {
+      e.preventDefault(); tudo = !tudo; renderHist();
+      if (!tudo) document.getElementById('historico').scrollIntoView({block:'start'});
+    });
+  }
+  renderHist();
+}
 
 /* Hinário Novo Cântico (separado do repertório e das estatísticas) */
 const HN = DATA.hinario || [];

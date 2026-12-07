@@ -46,7 +46,7 @@ button:disabled{opacity:.6;cursor:default}
 .hidden{display:none!important}
 .who{font-size:.85rem;color:var(--muted)}
 .erow{display:grid;grid-template-columns:170px 1fr auto;gap:8px;align-items:center;margin-bottom:6px}.erow input{min-height:38px}.erow button{min-height:36px;padding:4px 10px}
-.echips{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}.echips button{min-height:34px;padding:4px 12px;font-size:.85rem}.echips button.on{background:var(--green);color:#fff;border-color:var(--green)}
+.echips{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}.echips button{min-height:34px;padding:4px 12px;font-size:.85rem}.echips button.on{background:var(--green);color:#fff;border-color:var(--green)}.echips{align-items:center}.echips .emes{font-size:.75rem;font-weight:800;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);padding:0 2px 0 6px}.echips button.enav{background:none;border-style:dashed;font-weight:700}.echips button.enav:disabled{opacity:.35;cursor:default}
 h3.sub{margin:18px 0 8px;font-size:.95rem;color:var(--green)}
 .qsem{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 4px}.qsem label{flex-direction:row;align-items:center;gap:5px;padding:6px 12px;border:1px solid var(--line);border-radius:999px;font-weight:700;cursor:pointer;color:var(--ink,inherit)}.qsem input{min-height:0}
 .qd{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:6px 0;border-bottom:1px solid var(--line)}
@@ -207,7 +207,7 @@ table.r th{background:var(--soft)}
     <button type="button" id="q-copiar">🔗 Copiar link para o grupo</button>
   </div>
   <div id="q-msg"></div>
-  <h3 class="sub">Respostas <button type="button" class="link" id="q-atualizar" style="font-size:.85rem">atualizar</button></h3>
+  <h3 class="sub">Respostas <span class="hint" style="font-weight:600;font-size:.8rem">(atualizam sozinhas)</span> <button type="button" class="link" id="q-atualizar" style="font-size:.85rem">atualizar</button></h3>
   <div id="q-resp"><p class="hint">Salve o questionário para começar a receber respostas.</p></div>
   <h3 class="sub">Montar a escala</h3>
   <div id="q-quadro"><p class="hint">O quadro aparece quando o questionário estiver salvo.</p></div>
@@ -229,7 +229,7 @@ table.r th{background:var(--soft)}
 <script type="module">
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
 import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, sendEmailVerification, sendPasswordResetEmail, updateProfile } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
-import { getFirestore, doc, getDoc, setDoc, updateDoc, deleteDoc, collection, query, where, getDocs, serverTimestamp, Timestamp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+import { getFirestore, doc, getDoc, setDoc, updateDoc, deleteDoc, collection, query, where, getDocs, onSnapshot, serverTimestamp, Timestamp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 
 const CFG = window.LOUVOR_CONFIG || {};
 const $ = s => document.querySelector(s);
@@ -602,7 +602,7 @@ function iniciaQuest() {
   $('#q-salvar').onclick = salvaQuest;
   $('#q-quadro-salvar').onclick = async () => {
     if (!qQuadro) { msg('#q-quadro-msg', 'Salve o questionário primeiro.', 'err'); return; }
-    try { await updateDoc(doc(db, 'questionarios', $('#q-mes').value), { quadro: qQuadro.get(), atualizado: serverTimestamp() }); msg('#q-quadro-msg', '✅ Escala montada salva.', 'ok'); }
+    try { await updateDoc(doc(db, 'questionarios', $('#q-mes').value), { quadro: qQuadro.get(), atualizado: serverTimestamp() }); qSujo = false; msg('#q-quadro-msg', '✅ Escala montada salva.', 'ok'); }
     catch (e) { msg('#q-quadro-msg', 'Não consegui salvar: ' + esc(e.code || e.message), 'err'); }
   };
   $('#q-atualizar').onclick = () => carregaRespostas($('#q-mes').value);
@@ -637,7 +637,7 @@ async function carregaQuest() {
   } else qDatas = padraoDatas(mes).map(d => ({ ...d, extra: !d.data.endsWith('-31') ? false : true }));
   desenhaSem(); desenhaDatas();
   if (!q) { $('#q-quadro').innerHTML = '<p class="hint">O quadro aparece quando o questionário estiver salvo.</p>'; qQuadro = null; }
-  if (q) carregaRespostas(mes); else $('#q-resp').innerHTML = '<p class="hint">Este mês ainda não tem questionário salvo.</p>';
+  if (q) carregaRespostas(mes); else { paraRespostas(); qSujo = false; $('#q-resp').innerHTML = '<p class="hint">Este mês ainda não tem questionário salvo.</p>'; }
   mostraDisp(q);
 }
 /* abrir / fechar / estender o questionário na hora */
@@ -697,15 +697,46 @@ async function salvaQuest() {
       abreTs: Timestamp.fromDate(new Date(abre + 'T00:00:00')), fechaTs: Timestamp.fromDate(new Date(fecha + 'T23:59:59')),
       autor: auth.currentUser.email, atualizado: serverTimestamp()
     });
+    if (qQuadro) qSujo = false;
     msg('#q-msg', `✅ Questionário de ${MESES_N[+mes.slice(5) - 1]} salvo. Fica aberto para a equipe de ${brD(abre)} a ${brD(fecha)}.`, 'ok');
     carregaRespostas(mes);
   } catch (e) { msg('#q-msg', 'Não consegui salvar: ' + esc(e.code || e.message), 'err'); }
   $('#q-salvar').disabled = false;
 }
-async function carregaRespostas(mes) {
+/* respostas ao vivo: o quadro acompanha quando alguém muda a resposta (enquanto o questionário está aberto) */
+let qUnsub = null, qRespMes = '', qSujo = false, qSeq = 0;
+function paraRespostas() { if (qUnsub) { qUnsub(); qUnsub = null; } qRespMes = ''; qSeq++; }
+/* confere o quadro com as respostas mais recentes: quem desmarcou o dia sai; função que a pessoa tirou vira a primeira função dela.
+   Só mexe em quem respondeu (nome igual ao do quadro); nunca inclui ninguém. */
+function reconciliaQuadro(quadro, resp) {
+  const novo = {}, mudancas = [];
+  Object.entries(quadro || {}).forEach(([d, l]) => {
+    novo[d] = [];
+    (l || []).forEach(x => {
+      const r = (resp || []).find(r => r.nome === x.n);
+      if (!r) { novo[d].push({ ...x }); return; }
+      if (!(r.datas || []).includes(d)) { mudancas.push({ tipo: 'saiu', n: x.n, d }); return; }
+      const fs = r.funcoes || [];
+      if (x.f && !fs.includes(x.f)) { const f = fs[0] || ''; mudancas.push({ tipo: 'funcao', n: x.n, d, de: x.f, para: f }); novo[d].push({ ...x, f }); return; }
+      novo[d].push({ ...x });
+    });
+  });
+  return { quadro: novo, mudancas };
+}
+const textoMudanca = m => m.tipo === 'saiu'
+  ? `<b>${esc(m.n.split(' ')[0])}</b> saiu de ${brD(m.d)} (mudou a disponibilidade)`
+  : `<b>${esc(m.n.split(' ')[0])}</b> em ${brD(m.d)}: ${esc(m.de)} → ${m.para ? esc(m.para) : 'sem função'} (mudou as funções)`;
+function carregaRespostas(mes) {
+  if (mes !== qRespMes) qSujo = false; /* outro mês: as alterações não salvas eram do quadro anterior */
+  paraRespostas(); qRespMes = mes;
   $('#q-resp').innerHTML = '<p class="hint">Carregando…</p>';
+  qUnsub = onSnapshot(query(collection(db, 'respostas'), where('mes', '==', mes)), rs => mostraRespostas(mes, rs),
+    e => { $('#q-resp').innerHTML = '<p class="hint">Não consegui ler as respostas (' + esc(e.code || e.message) + ').</p>'; });
+}
+async function mostraRespostas(mes, rs) {
+  const seq = ++qSeq;
   try {
-    const [rs, ms, qs] = await Promise.all([getDocs(query(collection(db, 'respostas'), where('mes', '==', mes))), getDocs(collection(db, 'membros')), getDoc(doc(db, 'questionarios', mes))]);
+    const [ms, qs] = await Promise.all([getDocs(collection(db, 'membros')), getDoc(doc(db, 'questionarios', mes))]);
     let resp = rs.docs.map(d => d.data());
     /* dependentes: quando um responsável marca a função do filho (ex.: Priscila/Cássio + Bateria = Luca), vira uma resposta em nome do filho */
     let deps = {}; try { const s = await getDoc(doc(db, 'lembretes', 'dependentes')); if (s.exists()) deps = s.data().mapa || {}; } catch (e) {}
@@ -716,6 +747,7 @@ async function carregaRespostas(mes) {
       return { ...r, funcoes: r.funcoes.filter(x => x !== dep.funcao) }; }).filter(r => r.funcoes.length || r.justificativa || !r.datas.length);
     Object.values(filhos).forEach(f => { f.datas.sort(); resp.push(f); });
     resp.sort((a, b) => a.nome.localeCompare(b.nome, 'pt'));
+    if (seq !== qSeq || mes !== qRespMes || mes !== $('#q-mes').value) return; /* chegou outra atualização ou mudou o mês */
     const membros = ms.docs.map(d => ({ chave: d.id, nome: d.data().nome })).sort((a, b) => a.nome.localeCompare(b.nome, 'pt'));
     const q = qs.exists() ? qs.data() : { datas: [] };
     const faltam = membros.filter(m => !resp.some(r => r.chave === m.chave));
@@ -729,27 +761,67 @@ async function carregaRespostas(mes) {
       <h3 class="sub">Ainda não responderam (${faltam.length})</h3>
       <p>${faltam.map(m => esc(m.nome)).join(', ') || '<span class="hint">Todos os cadastrados já responderam.</span>'}</p>`;
     const pessoas = [...resp.map(r => ({ nome: r.nome, datas: r.datas, funcoes: r.funcoes })), ...faltam.map(m => ({ nome: m.nome, datas: null, funcoes: [] }))];
-    qQuadro = window.QuadroEscala($('#q-quadro'), { datas: q.datas, pessoas, funcoes: q.funcoes || [], quadro: q.quadro || {}, onChange: () => msg('#q-quadro-msg', 'Alterações ainda não salvas.') });
-  } catch (e) { $('#q-resp').innerHTML = '<p class="hint">Não consegui ler as respostas (' + esc(e.code || e.message) + ').</p>'; }
+    /* quadro salvo x respostas novas; se o líder tem mudanças não salvas na tela, elas continuam (só ajustadas às respostas) */
+    const salvo = reconciliaQuadro(q.quadro || {}, resp);
+    const tela = qSujo && qQuadro ? reconciliaQuadro(qQuadro.get(), resp) : salvo;
+    qQuadro = window.QuadroEscala($('#q-quadro'), { datas: q.datas, pessoas, funcoes: q.funcoes || [], quadro: tela.quadro, onChange: () => { qSujo = true; msg('#q-quadro-msg', 'Alterações ainda não salvas.'); } });
+    const linhas = [...new Set([...salvo.mudancas, ...tela.mudancas].map(textoMudanca))];
+    if (salvo.mudancas.length && qs.exists()) {
+      try {
+        await updateDoc(doc(db, 'questionarios', mes), { quadro: salvo.quadro, atualizado: serverTimestamp() });
+        msg('#q-quadro-msg', '🔄 Quadro atualizado automaticamente: ' + linhas.join('; ') + '.' + (qSujo ? ' Você ainda tem outras alterações não salvas.' : ''), 'ok');
+      } catch (e) { msg('#q-quadro-msg', 'Respostas mudaram (' + linhas.join('; ') + '), mas não consegui salvar o quadro: ' + esc(e.code || e.message) + '. Toque em “Salvar escala montada”.', 'err'); }
+    } else if (tela.mudancas.length) msg('#q-quadro-msg', '🔄 Quadro ajustado às respostas novas: ' + linhas.join('; ') + '. Alterações ainda não salvas.');
+  } catch (e) { if (seq === qSeq) $('#q-resp').innerHTML = '<p class="hint">Não consegui ler as respostas (' + esc(e.code || e.message) + ').</p>'; }
 }
 /* ---------- escala atual (editar um dia) ---------- */
-let escIniciada = false, eLinhas = [], eFuncoes = [];
+let escIniciada = false, eLinhas = [], eFuncoes = [], eDias = [], eIni = 0;
 const brDt = d => d.split('-').reverse().slice(0, 2).join('/');
-async function iniciaEscala() {
+const E_PAG = 8; /* quantos dias aparecem de cada vez na faixa */
+/* dias da faixa: todos os domingos do mês passado até o fim do mês seguinte (avança sozinho a cada virada de mês)
+   + dias que já têm escala (planilha, ajustes salvos) + datas extras dos questionários (ex.: 31/12, Culto de Ano Novo) */
+function geraDiasEscala(hoje, extras) {
+  const [y, m] = hoje.split('-').map(Number); const out = new Set();
+  for (let d = new Date(y, m - 2, 1, 12), fim = new Date(y, m + 1, 0, 12); d <= fim; d.setDate(d.getDate() + 1)) if (d.getDay() === 0) out.add(ymdL(d));
+  (extras || []).forEach(d => { if (/^\d{4}-\d{2}-\d{2}$/.test(d || '')) out.add(d); });
+  return [...out].sort();
+}
+/* próximo culto: hoje (se tiver culto hoje) ou o primeiro dia seguinte da lista */
+const proximoDia = (dias, hoje) => dias.find(d => d >= hoje) || dias[dias.length - 1] || hoje;
+/* posição inicial da faixa: começa no dia escolhido; os dias passados ficam em "‹ anteriores" */
+const inicioFaixa = (dias, d) => { const i = dias.findIndex(x => x >= d); return i < 0 ? Math.max(0, dias.length - E_PAG) : i; };
+function desenhaDias() {
+  eIni = Math.max(0, Math.min(eIni, eDias.length - 1));
+  const vis = eDias.slice(eIni, eIni + E_PAG), sel = $('#e-data').value, anoHoje = ymdL(new Date()).slice(0, 4);
+  let mesAnt = '', h = `<button type="button" class="enav" data-nav="-1"${eIni > 0 ? '' : ' disabled'} title="Ver dias anteriores">‹ anteriores</button>`;
+  vis.forEach(d => {
+    if (d.slice(0, 7) !== mesAnt) { mesAnt = d.slice(0, 7); h += `<span class="emes">${MESES_N[+d.slice(5, 7) - 1].slice(0, 3)}${d.slice(0, 4) !== anoHoje ? ' ' + d.slice(0, 4) : ''}</span>`; }
+    h += `<button type="button" data-d="${d}"${d === sel ? ' class="on"' : ''}>${DIAS_SEM[new Date(d + 'T12:00:00').getDay()].slice(0, 3)} ${brDt(d)}</button>`;
+  });
+  h += `<button type="button" class="enav" data-nav="1"${eIni + E_PAG < eDias.length ? '' : ' disabled'} title="Ver próximos dias">próximos ›</button>`;
+  $('#e-dias').innerHTML = h;
+  $('#e-dias').querySelectorAll('button[data-d]').forEach(b => b.onclick = () => { $('#e-data').value = b.dataset.d; carregaEscalaDia(); });
+  $('#e-dias').querySelectorAll('button[data-nav]').forEach(b => b.onclick = () => { eIni = Math.max(0, eIni + (+b.dataset.nav) * E_PAG); desenhaDias(); });
+}
+async function iniciaEscala(manter) {
   if (escIniciada) return; escIniciada = true;
   const D = await siteData(); const E = D.escala || { domingos: [], funcoes: [] };
   eFuncoes = E.funcoes.map(f => f.f);
   let salvas = [];
   try { salvas = (await getDocs(collection(db, 'escalas'))).docs.map(d => d.id); } catch (e) {}
-  const dias = [...new Set([...E.domingos, ...salvas])].sort();
   const hoje = ymdL(new Date());
-  $('#e-dias').innerHTML = dias.map(d => `<button type="button" data-d="${d}">${DIAS_SEM[new Date(d + 'T12:00:00').getDay()].slice(0, 3)} ${brDt(d)}</button>`).join('');
-  $('#e-dias').querySelectorAll('button').forEach(b => b.onclick = () => { $('#e-data').value = b.dataset.d; carregaEscalaDia(); });
+  /* datas dos questionários do mês atual e do próximo (inclui cultos extras, como o de Ano Novo) */
+  let qds = [];
+  const [hy, hm] = hoje.split('-').map(Number);
+  for (const k of [0, 1]) { try { const s = await getDoc(doc(db, 'questionarios', ymdL(new Date(hy, hm - 1 + k, 1, 12)).slice(0, 7))); if (s.exists()) (s.data().datas || []).forEach(x => qds.push(x.data)); } catch (e) {} }
+  const dias = eDias = geraDiasEscala(hoje, [...E.domingos, ...salvas, ...qds]);
   /* nomes para sugerir: equipe cadastrada + nomes que já estão na escala */
   let nomes = new Set(); E.funcoes.forEach(f => f.nomes.forEach(n => n && n !== '—' && nomes.add(n)));
   try { (await getDocs(collection(db, 'membros'))).docs.forEach(d => nomes.add(d.data().nome)); } catch (e) {}
   $('#dl-pessoas').innerHTML = [...nomes].sort((a, b) => a.localeCompare(b, 'pt')).map(n => `<option value="${esc(n)}">`).join('');
-  $('#e-data').value = dias.find(d => d >= hoje) || dias[dias.length - 1] || hoje;
+  /* abre sempre no próximo culto (ao salvar um dia novo, continua no dia que estava aberto) */
+  $('#e-data').value = typeof manter === 'string' && manter ? manter : proximoDia(dias, hoje);
+  eIni = inicioFaixa(dias, $('#e-data').value); desenhaDias();
   $('#e-data').onchange = carregaEscalaDia;
   $('#e-add').onclick = () => { lerEscala(); eLinhas.push({ f: '', n: '' }); desenhaEscala(); const fs = $('#e-linhas').querySelectorAll('.e-f'); fs[fs.length - 1].focus(); };
   $('#e-salvar').onclick = salvaEscala;
@@ -761,7 +833,9 @@ async function iniciaEscala() {
 }
 async function carregaEscalaDia() {
   const d = $('#e-data').value; if (!d) return;
-  msg('#e-msg', ''); $('#e-dias').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.d === d));
+  msg('#e-msg', '');
+  const k = eDias.indexOf(d); if (k >= 0 && (k < eIni || k >= eIni + E_PAG)) { eIni = k; desenhaDias(); }
+  $('#e-dias').querySelectorAll('button[data-d]').forEach(b => b.classList.toggle('on', b.dataset.d === d));
   const D = await siteData(); const E = D.escala || { domingos: [], funcoes: [] };
   let origem = '';
   try { const s = await getDoc(doc(db, 'escalas', d)); if (s.exists()) { eLinhas = JSON.parse(s.data().json).itens; origem = 'Escala já ajustada aqui no painel.'; } } catch (e) {}
@@ -794,7 +868,7 @@ async function salvaEscala() {
   try {
     await setDoc(doc(db, 'escalas', d), { json: JSON.stringify({ itens }), autor: auth.currentUser.email, atualizado: serverTimestamp() });
     msg('#e-msg', `✅ Escala de ${brDt(d)} salva. Já aparece no site.`, 'ok');
-    if (![...$('#e-dias').querySelectorAll('button')].some(b => b.dataset.d === d)) { escIniciada = false; iniciaEscala(); }
+    if (!eDias.includes(d)) { escIniciada = false; iniciaEscala(d); }
     else $('#e-origem').textContent = DIAS_SEM[new Date(d + 'T12:00:00').getDay()] + ', ' + brDt(d) + ' · Escala já ajustada aqui no painel.';
   } catch (e) { msg('#e-msg', 'Não consegui salvar: ' + esc(e.code || e.message), 'err'); }
   $('#e-salvar').disabled = false;

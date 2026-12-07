@@ -55,9 +55,11 @@ h2{font-size:1rem;letter-spacing:.08em;text-transform:uppercase;color:var(--gree
 <div class="bar">
   <h1>🎼 Montador de cifras</h1>
   <a class="btn" href="./">← Site</a>
-  <button type="button" class="primary" id="pdf">⬇️ Baixar PDF</button>
+  <button type="button" class="primary" id="pdf">📄 Baixar PDF</button>
+  <button type="button" id="pdf-site">💾 Salvar PDF no site</button>
 </div>
 <main>
+  <p class="hint" style="margin:0 0 12px"><b>Baixar PDF:</b> só baixa no seu aparelho, não muda o site. <b>Salvar PDF no site:</b> publica as cifras do culto no site para a equipe.</p>
   <div class="intro">
     <b>Como usar</b>
     <ol>
@@ -65,9 +67,9 @@ h2{font-size:1rem;letter-spacing:.08em;text-transform:uppercase;color:var(--gree
       <li>Para trocar ou incluir uma música, escolha o momento e toque no campo <b>Música</b>: aparece a lista do repertório daquele momento (ou <b>Todas as músicas</b>). No momento <b>Hino</b> aparecem todos os hinos do Novo Cântico.</li>
       <li>Em cada música, toque em <b>Abrir no Cifra Club</b> e, na página da cifra, toque no favorito <b>📥 Enviar para o Montador</b> (veja abaixo como instalar). A cifra chega aqui sozinha, na música certa. Se preferir, ainda dá para copiar e colar.</li>
       <li>Escolha o <b>tom desejado</b>. Os acordes são transpostos sozinhos.</li>
-      <li>Confira a prévia e toque em <b>Baixar PDF</b>. Se o domingo já tiver repertório publicado pelo administrador, o PDF também fica disponível para todos na página inicial do site.</li>
+      <li>Confira a prévia e toque em <b>Baixar PDF</b> para baixar só no seu aparelho. Se for a cifra do culto, toque em <b>Salvar PDF no site</b>: o PDF fica disponível para todos na página inicial do site (só para domingos com repertório publicado pelo administrador).</li>
     </ol>
-    <div class="hint" style="margin-top:6px">Tudo fica só neste aparelho. Nada do que você cola é enviado para a internet.</div>
+    <div class="hint" style="margin-top:6px">Tudo fica só neste aparelho. Nada do que você cola é enviado para a internet, a não ser que você toque em <b>Salvar PDF no site</b>.</div>
   </div>
 
   <details class="intro bm" id="bm-box">
@@ -374,24 +376,43 @@ function montaPDF(doc, ok, date, fontesOK){
   }
   return doc;
 }
-$('#pdf').onclick = async () => {
-  const ok = state.songs.filter(s => s.titulo || s.texto);
-  if(!ok.length){ toast('Adicione pelo menos uma música'); return; }
-  if(!window.jspdf){ window.print(); return; }
+/* gera o PDF das músicas preenchidas (não baixa nem publica) */
+async function geraPDF(ok){
   const doc = new jspdf.jsPDF({unit:'pt', format:'a4'});
   let fontesOK = false;
   try{ const b = await carregaFontes(); FONTES.forEach((f,i) => { doc.addFileToVFS(f[0], b[i]); doc.addFont(f[0], f[1], f[2]); }); fontesOK = true; }catch(e){}
   montaPDF(doc, ok, state.date, fontesOK);
+  return doc;
+}
+/* Baixar PDF: só baixa no aparelho, nunca mexe no site */
+$('#pdf').onclick = async () => {
+  const ok = state.songs.filter(s => s.titulo || s.texto);
+  if(!ok.length){ toast('Adicione pelo menos uma música'); return; }
+  if(!window.jspdf){ window.print(); return; }
+  const doc = await geraPDF(ok);
   doc.save('Cifras' + (state.date ? ' - ' + state.date.split('-').reverse().join('-') : '') + '.pdf');
-  /* domingo com repertório publicado pelo administrador: o PDF também vai para a página inicial do site */
+  toast('PDF baixado');
+};
+/* Salvar PDF no site: publica o PDF na página inicial, no domingo com repertório publicado pelo administrador */
+$('#pdf-site').onclick = async e => {
+  const b = e.currentTarget;
+  const ok = state.songs.filter(s => s.titulo || s.texto);
+  if(!ok.length){ toast('Adicione pelo menos uma música'); return; }
+  if(!state.date){ toast('Escolha o domingo antes de salvar no site'); return; }
+  if(!window.jspdf || !window.publicaPdfOnline){ toast('Não consigo salvar no site agora'); return; }
+  let D;
+  try{ D = await getSite(); }catch(err){ toast('Não consegui ler o site agora'); return; }
+  if(!(D.publicados || []).includes(state.date)){ toast('O repertório deste domingo ainda não foi publicado pelo administrador'); return; }
+  const dt = state.date.split('-').reverse().join('/');
+  if(!confirm('Publicar o PDF destas cifras no site, no culto de domingo ' + dt + '?\n\nA equipe vai ver este PDF na página inicial. Se já houver um PDF desse domingo, ele será substituído.')) return;
+  b.disabled = true;
   try{
-    const D = await getSite();
-    if(state.date && (D.publicados || []).includes(state.date) && window.publicaPdfOnline){
-      toast('PDF baixado. Publicando no site…');
-      await window.publicaPdfOnline(state.date, doc.output('datauristring').split(',')[1]);
-      toast('PDF baixado e publicado na página inicial do site');
-    } else toast('PDF baixado');
-  }catch(e){ toast('PDF baixado (não consegui publicar no site agora)'); }
+    toast('Publicando no site…');
+    const doc = await geraPDF(ok);
+    await window.publicaPdfOnline(state.date, doc.output('datauristring').split(',')[1]);
+    toast('PDF publicado na página inicial do site (' + dt + ')');
+  }catch(err){ toast('Não consegui publicar no site agora'); }
+  finally{ b.disabled = false; }
 };
 
 /* ---------- botão "Enviar para o Montador" ---------- */
