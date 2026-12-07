@@ -44,9 +44,11 @@
   const fmt = d => { const [a, m, dd] = d.split('-').map(Number); return DIAS[new Date(a, m - 1, dd).getDay()] + ', ' + String(dd).padStart(2, '0') + '/' + String(m).padStart(2, '0'); };
 
   /* opts: datas [{data,rotulo}], pessoas [{nome, datas|null, funcoes}], funcoes [nomes], quadro {data:[{n,f}]}, onChange() */
+  /* vocal sem divisão por voz: "Vocal 1", "Vocal 2"... contam como "Vocal" */
+  const voz = f => /^vocal\s*\d+$/i.test(String(f || '').trim()) ? 'Vocal' : (f || '');
   window.QuadroEscala = function (el, opts) {
     css();
-    const Q = {}; (opts.datas || []).forEach(d => Q[d.data] = ((opts.quadro || {})[d.data] || []).map(x => ({ n: x.n, f: x.f || '' })));
+    const Q = {}; (opts.datas || []).forEach(d => Q[d.data] = ((opts.quadro || {})[d.data] || []).map(x => ({ n: x.n, f: voz(x.f) })));
     const pessoas = (opts.pessoas || []).slice().sort((a, b) => (b.datas ? 1 : 0) - (a.datas ? 1 : 0) || a.nome.localeCompare(b.nome, 'pt'));
     const pes = n => pessoas.find(p => p.nome === n);
     let sel = null; /* {n} ou {n, de, i} */
@@ -63,7 +65,7 @@
           const disp = pessoas.filter(p => p.datas && p.datas.includes(d.data)).map(p => p.nome.split(' ')[0]);
           return `<div class="qb-dia" data-d="${d.data}"><h4>${fmt(d.data)}</h4>${d.rotulo ? `<div class="disp">${esc(d.rotulo)}</div>` : ''}
             <div class="disp">Disponíveis (${disp.length}): ${esc(disp.join(', ')) || '—'}</div>
-            ${(Q[d.data] || []).map((x, i) => { const fs = [...new Set([...((pes(x.n) || {}).funcoes || []), ...(opts.funcoes || [])])]; return `<div class="qb-it${pode(x.n, d.data) ? '' : ' alerta'}" draggable="true" data-d="${d.data}" data-i="${i}"><b>${esc(x.n)}</b><select data-d="${d.data}" data-i="${i}" aria-label="Função"><option value="">função</option>${fs.map(f => `<option${f === x.f ? ' selected' : ''}>${esc(f)}</option>`).join('')}</select><button type="button" data-rm="${d.data}|${i}" aria-label="Tirar">✕</button></div>`; }).join('') || '<div class="qb-vazio">Arraste nomes para cá</div>'}
+            ${(Q[d.data] || []).map((x, i) => { const fs = [...new Set([...((pes(x.n) || {}).funcoes || []), ...(opts.funcoes || [])].map(voz))]; return `<div class="qb-it${pode(x.n, d.data) ? '' : ' alerta'}" draggable="true" data-d="${d.data}" data-i="${i}"><b>${esc(x.n)}</b><select data-d="${d.data}" data-i="${i}" aria-label="Função"><option value="">função</option>${fs.map(f => `<option${f === x.f ? ' selected' : ''}>${esc(f)}</option>`).join('')}</select><button type="button" data-rm="${d.data}|${i}" aria-label="Tirar">✕</button></div>`; }).join('') || '<div class="qb-vazio">Arraste nomes para cá</div>'}
             ${(() => { const fo = foraDoDia(pessoas, Q, d.data); if (!fo.length) return disp.length ? '<div class="qb-fora-ok">Todos que marcaram este dia estão na escala ✓</div>' : '';
               return `<div class="qb-fora"><div class="qb-fora-tit">🙋 Marcaram este dia e ficaram de fora (${fo.length}):</div>${fo.map(p => `<span class="qb-fora-it" role="button" tabindex="0" draggable="true" data-n="${esc(p.nome)}" data-d="${d.data}" title="Toque para escalar ${esc(p.nome)} neste dia"><b>${esc(p.nome)}</b>${(p.funcoes || []).length ? `<small>· ${esc(p.funcoes.join(', '))}</small>` : ''}<span class="qb-add">+ escalar</span></span>`).join('')}</div>`; })()}
           </div>`; }).join('')}</div></div>`;

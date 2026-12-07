@@ -35,8 +35,10 @@
           if (k < 0) { X.domingos.push(d); X.domingos.sort(); k = X.domingos.indexOf(d); X.funcoes.forEach(f => f.nomes.splice(k, 0, '—')); }
           X.funcoes.forEach(f => f.nomes[k] = '—');
           itens.forEach(it => {
-            let f = X.funcoes.find(x => x.f === it.f);
-            if (!f) { f = { f: it.f, nomes: X.domingos.map(() => '—') }; X.funcoes.push(f); }
+            const fn = /^vocal\s*\d+$/i.test(String(it.f || '').trim()) ? 'Vocal' : it.f; /* vocal sem número */
+            let f = X.funcoes.find(x => x.f === fn);
+            if (!f) { f = { f: fn, nomes: X.domingos.map(() => '—') }; X.funcoes.push(f); }
+            if (f.nomes[k] && f.nomes[k] !== '—' && f.nomes[k].split(/\s*,\s*/).includes(it.n)) return;
             f.nomes[k] = f.nomes[k] && f.nomes[k] !== '—' ? f.nomes[k] + ', ' + it.n : it.n;
           });
         });

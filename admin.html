@@ -555,6 +555,9 @@ async function videosHinos(rep) {
 
 /* ---------- questionário de disponibilidade da escala ---------- */
 const FUNCOES_PADRAO = ['Violão', 'Baixo', 'Bateria', 'Guitarra', 'Teclado', 'Vocal'];
+/* vocal sem divisão por voz: "Vocal 1", "Vocal 2"... viram só "Vocal" */
+const fVoz = f => /^vocal\s*\d+$/i.test(String(f || '').trim()) ? 'Vocal' : (f || '');
+const itensVoz = l => { const v = new Set(); return (l || []).map(x => ({ ...x, f: fVoz(x.f) })).filter(x => { const k = x.f + '|' + x.n; if (x.n && v.has(k)) return false; v.add(k); return true; }); };
 const DIAS_SEM = ['domingo', 'segunda', 'terça', 'quarta', 'quinta', 'sexta', 'sábado'];
 const MESES_N = ['janeiro','fevereiro','março','abril','maio','junho','julho','agosto','setembro','outubro','novembro','dezembro'];
 const ymdL = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -713,6 +716,7 @@ function reconciliaQuadro(quadro, resp) {
   Object.entries(quadro || {}).forEach(([d, l]) => {
     novo[d] = [];
     (l || []).forEach(x => {
+      x = { ...x, f: fVoz(x.f) };
       const r = (resp || []).find(r => r.nome === x.n);
       if (!r) { novo[d].push({ ...x }); return; }
       if (!(r.datas || []).includes(d)) { mudancas.push({ tipo: 'saiu', n: x.n, d }); return; }
@@ -806,7 +810,7 @@ function desenhaDias() {
 async function iniciaEscala(manter) {
   if (escIniciada) return; escIniciada = true;
   const D = await siteData(); const E = D.escala || { domingos: [], funcoes: [] };
-  eFuncoes = E.funcoes.map(f => f.f);
+  eFuncoes = [...new Set(E.funcoes.map(f => fVoz(f.f)))];
   let salvas = [];
   try { salvas = (await getDocs(collection(db, 'escalas'))).docs.map(d => d.id); } catch (e) {}
   const hoje = ymdL(new Date());
@@ -846,7 +850,8 @@ async function carregaEscalaDia() {
   if (!origem) {
     try { const q = await getDoc(doc(db, 'questionarios', d.slice(0, 7))); const l = q.exists() && q.data().quadro && q.data().quadro[d]; if (l && l.length) { eLinhas = l.map(x => ({ f: x.f || '', n: x.n })); origem = 'Montada a partir do quadro do questionário.'; } } catch (e) {}
   }
-  if (!origem) { eLinhas = eFuncoes.map(f => ({ f, n: '' })); origem = 'Dia sem escala ainda: preencha os nomes.'; }
+  if (!origem) { eLinhas = eFuncoes.flatMap(f => f === 'Vocal' ? [f, f, f, f] : [f]).map(f => ({ f, n: '' })); origem = 'Dia sem escala ainda: preencha os nomes.'; }
+  eLinhas = itensVoz(eLinhas);
   $('#e-origem').textContent = DIAS_SEM[new Date(d + 'T12:00:00').getDay()] + ', ' + brDt(d) + ' · ' + origem;
   desenhaEscala();
 }
@@ -878,9 +883,9 @@ async function salvaEscala() {
 const normN = t => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 const proxDomingo = () => { const d = new Date(); d.setHours(12, 0, 0, 0); d.setDate(d.getDate() + ((7 - d.getDay()) % 7)); return ymdL(d); };
 async function escalaDoDia(d) {
-  try { const s = await getDoc(doc(db, 'escalas', d)); if (s.exists()) return JSON.parse(s.data().json).itens || []; } catch (e) {}
+  try { const s = await getDoc(doc(db, 'escalas', d)); if (s.exists()) return itensVoz(JSON.parse(s.data().json).itens || []); } catch (e) {}
   const D = await siteData(); const E = D.escala || { domingos: [], funcoes: [] }; const k = E.domingos.indexOf(d); if (k < 0) return [];
-  const o = []; E.funcoes.forEach(f => { const n = f.nomes[k]; if (n && n !== '—') n.split(/\s*,\s*/).forEach(x => o.push({ f: f.f, n: x })); }); return o;
+  const o = []; E.funcoes.forEach(f => { const n = f.nomes[k]; if (n && n !== '—') n.split(/\s*,\s*/).forEach(x => o.push({ f: f.f, n: x })); }); return itensVoz(o);
 }
 async function dadosLembretes(d) {
   d = d || proxDomingo();
@@ -923,7 +928,7 @@ async function desenhaLembretes() {
   const ops = sel => '<option value="">— sem conta (não recebe) —</option>' + LEM.membros.slice().sort((a, b) => a.nome.localeCompare(b.nome, 'pt')).map(m => `<option value="${m.id}"${m.id === sel ? ' selected' : ''}>${esc(m.nome)} · ${esc(m.whatsapp ? 'WhatsApp ✓' : 'sem WhatsApp')}</option>`).join('');
   const vistos = new Set();
   $('#l-lista').innerHTML = `<p><b>${LEM.pessoas.length}</b> pessoa(s) vão receber o lembrete de ${LEM.dataBr}${LEM.semConta.length ? ` · <b>${LEM.semConta.length}</b> nome(s) da escala sem conta ligada` : ''}.</p>` +
-    LEM.itensLig.filter(it => { const k = normN(it.n); if (vistos.has(k)) return false; vistos.add(k); return true; }).map(it => `<div class="erow"><span><b>${esc(it.n)}</b><br><span class="hint">${esc(LEM.itensLig.filter(x => normN(x.n) === normN(it.n)).map(x => x.f).join(', '))}</span></span>
+    LEM.itensLig.filter(it => { const k = normN(it.n); if (vistos.has(k)) return false; vistos.add(k); return true; }).map(it => `<div class="erow"><span><b>${esc(it.n)}</b><br><span class="hint">${esc([...new Set(LEM.itensLig.filter(x => normN(x.n) === normN(it.n)).map(x => x.f))].join(', '))}</span></span>
       <select data-n="${esc(it.n)}">${ops(it.m && it.m.id)}</select><span>${it.m ? '✅' : '⚠️'}</span></div>`).join('') +
     (LEM.membros.length ? '' : '<p class="hint">Ninguém da equipe criou conta ainda.</p>');
 }
