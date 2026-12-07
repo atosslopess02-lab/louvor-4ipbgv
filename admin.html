@@ -211,8 +211,9 @@ table.r th{background:var(--soft)}
   <div id="q-resp"><p class="hint">Salve o questionário para começar a receber respostas.</p></div>
   <h3 class="sub">Montar a escala</h3>
   <div id="q-quadro"><p class="hint">O quadro aparece quando o questionário estiver salvo.</p></div>
-  <div class="row" style="margin-top:10px"><button type="button" class="primary" id="q-quadro-salvar">💾 Salvar e publicar a escala do mês</button></div>
-  <p class="hint" style="margin:6px 0 0">Ao salvar, a escala dos próximos dias do mês aparece na página inicial do site.</p>
+  <div id="q-quadro-status" aria-live="polite" style="position:sticky;bottom:8px;z-index:3"></div>
+  <div class="row" style="margin-top:10px"><button type="button" class="primary" id="q-quadro-salvar">💾 Salvar e publicar agora</button></div>
+  <p class="hint" style="margin:6px 0 0">Cada alteração no quadro é salva e publicada sozinha: a escala dos próximos dias do mês aparece na página inicial do site. O botão é só para garantir.</p>
   <div id="q-quadro-msg"></div>
 </div>
 
@@ -604,7 +605,7 @@ function iniciaQuest() {
     qDatas.sort((a, b) => a.data.localeCompare(b.data)); $('#q-extra').value = ''; $('#q-extra-rot').value = ''; desenhaDatas();
   };
   $('#q-salvar').onclick = salvaQuest;
-  $('#q-quadro-salvar').onclick = salvaQuadroEPublica;
+  $('#q-quadro-salvar').onclick = () => salvaQuadroEPublica();
   $('#q-atualizar').onclick = () => carregaRespostas($('#q-mes').value);
   $('#q-copiar').onclick = async () => {
     const link = SITE + 'escala.html';
@@ -621,45 +622,75 @@ function iniciaQuest() {
   })();
 }
 
-/* publicar o quadro: cada dia do mês de hoje em diante (com alguém escalado) vira escalas/{dia}, que é o que a página inicial mostra.
-   Dias passados nunca mudam; dia sem ninguém no quadro fica como está. */
+/* publicar o quadro: cada dia do mês de hoje em diante vira escalas/{dia}, que é o que a página inicial mostra.
+   Só vão os dias cujo quadro ficou diferente do que está publicado (sem ligar para a ordem). Dia que ficou vazio no quadro
+   (tinha gente no quadro salvo antes) e tem escala publicada é publicado vazio. Dias passados nunca mudam. */
 const itensQuadro = l => itensVoz((l || []).filter(x => x && String(x.n || '').trim()).map(x => ({ f: String(x.f || '').trim(), n: String(x.n).trim() }))).map(x => ({ f: x.f, n: x.n }));
-const chaveItens = l => JSON.stringify(itensVoz(l || []).filter(x => x.n).map(x => (x.f || '') + '|' + x.n).sort());
-function planoPublicacao(quadro, mes, hoje, existentes) {
-  const publicar = [], diferentes = [];
-  Object.keys(quadro || {}).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d) && d.slice(0, 7) === mes && d >= hoje).sort().forEach(d => {
-    const itens = itensQuadro(quadro[d]); if (!itens.length) return;
-    publicar.push({ d, itens });
-    const ex = existentes && existentes[d];
-    if (ex && chaveItens(ex) !== chaveItens(itens)) diferentes.push(d);
+const chaveItens = l => JSON.stringify(itensQuadro(l).map(x => x.f + '|' + x.n).sort());
+/* existentes: {dia: itens publicados | null (não tem escala publicada)}; dia sem entrada = não deu para ler (publica só se tiver gente).
+   antes: quadro salvo antes desta alteração; so: lista de dias (opcional) para limitar */
+function planoPublicacao(quadro, mes, hoje, existentes, antes, so) {
+  const publicar = [];
+  Object.keys(quadro || {}).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d) && d.slice(0, 7) === mes && d >= hoje && (!so || so.includes(d))).sort().forEach(d => {
+    const itens = itensQuadro(quadro[d]), ex = (existentes || {})[d];
+    if (itens.length) { if (!ex || chaveItens(ex) !== chaveItens(itens)) publicar.push({ d, itens }); }
+    else if (ex && itensQuadro(ex).length && itensQuadro((antes || {})[d]).length) publicar.push({ d, itens: [] });
   });
-  return { publicar, diferentes };
+  return publicar;
 }
-async function salvaQuadroEPublica() {
-  if (!qQuadro) { msg('#q-quadro-msg', 'Salve o questionário primeiro.', 'err'); return; }
-  const mes = $('#q-mes').value, quadro = qQuadro.get(), hoje = ymdL(new Date()), nomeMes = MESES_N[+mes.slice(5) - 1];
-  const bt = $('#q-quadro-salvar'); bt.disabled = true;
-  try {
-    let plano = planoPublicacao(quadro, mes, hoje, {});
-    const existentes = {};
-    await Promise.all(plano.publicar.map(async ({ d }) => {
-      try { const s = await getDoc(doc(db, 'escalas', d)); if (s.exists()) existentes[d] = JSON.parse(s.data().json).itens || []; } catch (e) {}
-    }));
-    plano = planoPublicacao(quadro, mes, hoje, existentes);
-    const publica = !plano.diferentes.length || confirm('A escala publicada destes dias será substituída pela do quadro: ' + plano.diferentes.map(brD).join(', ') + '. Continuar?');
-    await updateDoc(doc(db, 'questionarios', mes), { quadro, atualizado: serverTimestamp() }); qSujo = false;
-    if (!publica) { msg('#q-quadro-msg', `✅ Escala de ${nomeMes} salva no quadro. A escala publicada no site não foi alterada.`, 'ok'); return; }
-    if (!plano.publicar.length) { msg('#q-quadro-msg', `✅ Escala de ${nomeMes} salva. Nenhum dia de hoje em diante com pessoas no quadro para publicar.`, 'ok'); return; }
-    const autor = auth.currentUser.email, falhas = [];
-    await Promise.all(plano.publicar.map(async ({ d, itens }) => {
-      try { await setDoc(doc(db, 'escalas', d), { json: JSON.stringify({ itens }), autor, atualizado: serverTimestamp() }); } catch (e) { falhas.push(brD(d) + ' (' + (e.code || e.message) + ')'); }
-    }));
-    const ok = plano.publicar.map(x => x.d).filter(d => !falhas.some(f => f.startsWith(brD(d) + ' ')));
-    if (falhas.length) msg('#q-quadro-msg', `Escala de ${nomeMes} salva, mas não consegui publicar no site: ${esc(falhas.join(', '))}.` + (ok.length ? ' Publicados: ' + ok.map(brD).join(', ') + '.' : ''), 'err');
-    else msg('#q-quadro-msg', `✅ Escala de ${nomeMes} salva e publicada no site (${ok.map(brD).join(', ')}).`, 'ok');
-    if (escIniciada && ok.includes($('#e-data').value)) carregaEscalaDia(); /* o card “Escala atual” mostra o dia publicado */
-  } catch (e) { msg('#q-quadro-msg', 'Não consegui salvar: ' + esc(e.code || e.message), 'err'); }
-  finally { bt.disabled = false; }
+/* adia fn até passar ms sem nova chamada (cada alteração no quadro reinicia a contagem) */
+function adiador(fn, ms, T = { set: (f, t) => setTimeout(f, t), clear: id => clearTimeout(id) }) {
+  let id = null, args = null;
+  const roda = () => { id = null; const a = args; args = null; fn(...a); };
+  return {
+    agenda: (...a) => { args = a; if (id !== null) T.clear(id); id = T.set(roda, ms); },
+    flush: () => { if (id !== null) { T.clear(id); roda(); } },
+    cancela: () => { if (id !== null) T.clear(id); id = null; args = null; },
+    pendente: () => id !== null
+  };
+}
+/* salvamentos do quadro um de cada vez, na ordem (o automático e o das respostas não se atropelam) */
+let qFila = Promise.resolve(), qBase = { mes: '', quadro: {} }, qMudancas = 0;
+const enfileira = fn => { const p = qFila.then(fn, fn); qFila = p.catch(() => {}); return p; };
+const qAuto = adiador((mes, inst) => salvaQuadroEPublica({ auto: true, mes, inst }), 1500);
+window.addEventListener('beforeunload', e => { if (qAuto.pendente()) { qAuto.flush(); e.preventDefault(); e.returnValue = ''; } });
+async function publicaQuadro(mes, quadro, antes, so) {
+  const hoje = ymdL(new Date()), existentes = {};
+  const dias = Object.keys(quadro || {}).filter(d => d.slice(0, 7) === mes && d >= hoje && (!so || so.includes(d)));
+  await Promise.all(dias.map(async d => {
+    try { const s = await getDoc(doc(db, 'escalas', d)); existentes[d] = s.exists() ? (JSON.parse(s.data().json).itens || []) : null; } catch (e) {}
+  }));
+  const plano = planoPublicacao(quadro, mes, hoje, existentes, antes, so), autor = auth.currentUser.email, ok = [], falhas = [];
+  await Promise.all(plano.map(async ({ d, itens }) => {
+    try { await setDoc(doc(db, 'escalas', d), { json: JSON.stringify({ itens }), autor, atualizado: serverTimestamp() }); ok.push(d); } catch (e) { falhas.push(brD(d) + ' (' + (e.code || e.message) + ')'); }
+  }));
+  ok.sort(); return { ok, falhas };
+}
+/* salva o quadro e publica no site os dias que mudaram. Automático (opc.auto) depois de cada alteração, ou pelo botão. Sem perguntas. */
+function salvaQuadroEPublica(opc) {
+  const auto = !!(opc && opc.auto);
+  if (!auto) qAuto.cancela();
+  const inst = auto ? (qQuadro && qQuadro.mes === opc.mes ? qQuadro : opc.inst) : qQuadro;
+  if (!inst) { msg('#q-quadro-msg', 'Salve o questionário primeiro.', 'err'); return Promise.resolve(); }
+  const mes = auto ? opc.mes : (inst.mes || $('#q-mes').value), quadro = inst.get(), n = qMudancas, bt = $('#q-quadro-salvar');
+  msg('#q-quadro-status', 'Salvando…');
+  if (!auto) bt.disabled = true;
+  return enfileira(async () => {
+    try {
+      const antes = qBase.mes === mes ? qBase.quadro : {};
+      await updateDoc(doc(db, 'questionarios', mes), { quadro, atualizado: serverTimestamp() });
+      qBase = { mes, quadro };
+      if (qMudancas === n && qRespMes === mes) qSujo = false;
+      const { ok, falhas } = await publicaQuadro(mes, quadro, antes);
+      const hora = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+      if (falhas.length) msg('#q-quadro-status', `Não consegui publicar: ${esc(falhas.join(', '))}.` + (ok.length ? ' Publicados: ' + ok.map(brD).join(', ') + '.' : '') + ' Tente o botão abaixo.', 'err');
+      else if (qAuto.pendente()) msg('#q-quadro-status', 'Salvando…');
+      else if (ok.length) msg('#q-quadro-status', `✅ Publicado no site às ${hora} (${ok.map(brD).join(', ')})`, 'ok');
+      else msg('#q-quadro-status', `✅ Salvo às ${hora}. O site já está igual ao quadro.`, 'ok');
+      if (escIniciada && ok.includes($('#e-data').value)) carregaEscalaDia(); /* o card “Escala atual” mostra o dia publicado */
+    } catch (e) { msg('#q-quadro-status', 'Não consegui publicar: ' + esc(e.code || e.message) + '. Tente o botão abaixo.', 'err'); }
+    finally { if (!auto) bt.disabled = false; }
+  });
 }
 
 async function carregaQuest() {
@@ -805,16 +836,26 @@ async function mostraRespostas(mes, rs) {
     const pessoas = [...resp.map(r => ({ nome: r.nome, datas: r.datas, funcoes: r.funcoes })), ...faltam.map(m => ({ nome: m.nome, datas: null, funcoes: [] }))];
     /* quadro salvo x respostas novas; se o líder tem mudanças não salvas na tela, elas continuam (só ajustadas às respostas) */
     const salvo = reconciliaQuadro(q.quadro || {}, resp);
+    qBase = { mes, quadro: q.quadro || {} };
     const tela = qSujo && qQuadro ? reconciliaQuadro({ ...qQuadro.get(), ...(qDiaExterno || {}) }, resp) : salvo;
     qDiaExterno = null;
-    qQuadro = window.QuadroEscala($('#q-quadro'), { datas: q.datas, pessoas, funcoes: q.funcoes || [], quadro: tela.quadro, onChange: () => { qSujo = true; msg('#q-quadro-msg', 'Alterações ainda não salvas.'); } });
+    qQuadro = window.QuadroEscala($('#q-quadro'), { datas: q.datas, pessoas, funcoes: q.funcoes || [], quadro: tela.quadro, onChange: () => { qSujo = true; qMudancas++; msg('#q-quadro-status', 'Salvando…'); qAuto.agenda(mes, inst); } });
+    const inst = qQuadro; inst.mes = mes;
     const linhas = [...new Set([...salvo.mudancas, ...tela.mudancas].map(textoMudanca))];
     if (salvo.mudancas.length && qs.exists()) {
       try {
-        await updateDoc(doc(db, 'questionarios', mes), { quadro: salvo.quadro, atualizado: serverTimestamp() });
-        msg('#q-quadro-msg', '🔄 Quadro atualizado automaticamente: ' + linhas.join('; ') + '.' + (qSujo ? ' Você ainda tem outras alterações não salvas.' : ''), 'ok');
-      } catch (e) { msg('#q-quadro-msg', 'Respostas mudaram (' + linhas.join('; ') + '), mas não consegui salvar o quadro: ' + esc(e.code || e.message) + '. Toque em “Salvar e publicar a escala do mês”.', 'err'); }
-    } else if (tela.mudancas.length) msg('#q-quadro-msg', '🔄 Quadro ajustado às respostas novas: ' + linhas.join('; ') + '. Alterações ainda não salvas.');
+        /* o site acompanha: publica os dias afetados (de hoje em diante) */
+        const so = [...new Set(salvo.mudancas.map(m => m.d))], antes = q.quadro || {};
+        const r = await enfileira(async () => {
+          await updateDoc(doc(db, 'questionarios', mes), { quadro: salvo.quadro, atualizado: serverTimestamp() });
+          if (qBase.mes === mes) qBase = { mes, quadro: salvo.quadro };
+          return publicaQuadro(mes, salvo.quadro, antes, so);
+        });
+        if (r.falhas.length) msg('#q-quadro-msg', '🔄 Quadro atualizado automaticamente: ' + linhas.join('; ') + '. Mas não consegui atualizar no site: ' + esc(r.falhas.join(', ')) + '. Toque em “Salvar e publicar agora”.', 'err');
+        else msg('#q-quadro-msg', '🔄 Quadro atualizado automaticamente' + (r.ok.length ? ' e atualizado no site (' + r.ok.map(brD).join(', ') + ')' : '') + ': ' + linhas.join('; ') + '.' + (qSujo ? ' Suas outras alterações estão sendo salvas.' : ''), 'ok');
+        if (escIniciada && r.ok.includes($('#e-data').value)) carregaEscalaDia();
+      } catch (e) { msg('#q-quadro-msg', 'Respostas mudaram (' + linhas.join('; ') + '), mas não consegui salvar o quadro: ' + esc(e.code || e.message) + '. Toque em “Salvar e publicar agora”.', 'err'); }
+    } else if (tela.mudancas.length) { msg('#q-quadro-msg', '🔄 Quadro ajustado às respostas novas: ' + linhas.join('; ') + '. Salvando e atualizando no site…'); qAuto.agenda(mes, inst); }
   } catch (e) { if (seq === qSeq) $('#q-resp').innerHTML = '<p class="hint">Não consegui ler as respostas (' + esc(e.code || e.message) + ').</p>'; }
 }
 /* ---------- escala atual (editar um dia) ---------- */
