@@ -77,6 +77,8 @@ tbody tr:last-child td,tbody tr:last-child th{border-bottom:0}
 td.dash{color:var(--muted)}
 th.current, td.current{background:var(--green-soft)}
 thead th.current{background:var(--ink)}
+th.past, td.past{opacity:.55}
+thead th small{display:block;font-weight:600;font-size:.72rem;opacity:.85;white-space:nowrap}
 .pls{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px}
 .pl{display:flex;flex-direction:column;gap:2px;text-decoration:none;color:var(--ink);background:var(--surface);border:1px solid var(--line);border-left:5px solid var(--green);border-radius:10px;padding:12px 14px}
 .pl:hover{border-color:var(--green)}
@@ -311,10 +313,15 @@ if (cf) document.getElementById('nx-set').insertAdjacentHTML('beforeend', `<p cl
 document.getElementById('wk-pl').innerHTML = wk ? `<div class="card" style="margin-bottom:16px"><div class="eyebrow">${esc(wkTit)}</div><p style="margin:.3em 0 0">Todas as músicas do domingo juntas, na ordem do culto, com os hinos.</p><div class="quick">${wkBtns}</div></div>` : '';
 
 /* Escala */
+/* todas as datas do mês: as que já passaram ficam apagadas; datas fora do domingo mostram a descrição (ex.: Culto de Ano Novo) ou o dia da semana */
 document.getElementById('esc-title').textContent = 'Escala de ' + DATA.escala.mes;
+const rotulos = DATA.escala.rotulos || {};
+const escCls = (d,i) => [i===curIdx?'current':'', i!==curIdx && new Date(d+'T00:00:00') < today ? 'past' : ''].filter(Boolean).join(' ');
+const escRot = d => { const r = rotulos[d] || (new Date(d+'T00:00:00').getDay() ? new Date(d+'T00:00:00').toLocaleDateString('pt-BR',{weekday:'short'}).replace('.','') : '');
+  return r ? `<small>${esc(r)}</small>` : ''; };
 document.getElementById('esc-table').innerHTML =
-  `<thead><tr><th>Função</th>${dates.map((d,i)=>`<th class="${i===curIdx?'current':''}">${br(d)}</th>`).join('')}</tr></thead><tbody>` +
-  DATA.escala.funcoes.map(f => `<tr><th>${ico(f.f)}${esc(f.f)}</th>${f.nomes.map((n,i)=>`<td class="${n==='—'?'dash ':''}${i===curIdx?'current':''}">${nomesHTML(n)}</td>`).join('')}</tr>`).join('') + '</tbody>';
+  `<thead><tr><th>Função</th>${dates.map((d,i)=>`<th class="${escCls(d,i)}">${br(d)}${escRot(d)}</th>`).join('')}</tr></thead><tbody>` +
+  DATA.escala.funcoes.map(f => `<tr><th>${ico(f.f)}${esc(f.f)}</th>${f.nomes.map((n,i)=>`<td class="${n==='—'?'dash ':''}${escCls(dates[i],i)}">${nomesHTML(n)}</td>`).join('')}</tr>`).join('') + '</tbody>';
 
 /* Playlists */
 document.getElementById('pls').innerHTML = DATA.playlists.map(p =>

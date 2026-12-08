@@ -12,37 +12,73 @@
     finally { clearTimeout(tm); }
   }
 
+  const MESES = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
+  const FUNCOES_PADRAO = ['Teclado', 'Violão', 'Bateria', 'Baixo', 'Guitarra', 'Vocal'];
+  const pad = n => String(n).padStart(2, '0');
+  const ymdLocal = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+  const fVoz = f => /^vocal\s*\d+$/i.test(String(f || '').trim()) ? 'Vocal' : f; /* vocal sem número */
+  /* todos os domingos de um mês AAAA-MM */
+  const domingosDo = mes => { const [a, m] = mes.split('-').map(Number), r = [];
+    for (let d = new Date(a, m - 1, 1); d.getMonth() === m - 1; d.setDate(d.getDate() + 1)) if (d.getDay() === 0) r.push(ymdLocal(d));
+    return r; };
+  const mesSeguinte = mes => { const [a, m] = mes.split('-').map(Number); return m === 12 ? (a + 1) + '-01' : a + '-' + pad(m + 1); };
+  /* datas (e descrições) dos questionários de disponibilidade, se a leitura for pública */
+  function datasQuestionarios(qj) {
+    const r = [];
+    ((qj && qj.documents) || []).forEach(doc => {
+      try { (((doc.fields.datas || {}).arrayValue || {}).values || []).forEach(v => { const f = (v.mapValue || {}).fields || {};
+        const data = (f.data || {}).stringValue; if (/^\d{4}-\d{2}-\d{2}$/.test(data || '')) r.push({ data, rotulo: (f.rotulo || {}).stringValue || '' }); }); } catch (x) {}
+    });
+    return r;
+  }
+
+  /* A escala da página inicial mostra sempre o mês atual com TODAS as datas de culto:
+     todos os domingos + datas extras com escala salva ou marcadas no questionário (ex.: 31/12).
+     Data sem escala fica com "—" em todas as funções. Quando todas as datas do mês já passaram, mostra o mês seguinte.
+     docs = escalas salvas no painel (null se a internet/Firestore falhou: aí só completa a escala fixa, se ela for do mês). */
+  window.montaEscalaDoMes = function (DATA, docs, qdatas, hoje) {
+    const E = DATA.escala && Array.isArray(DATA.escala.domingos) ? DATA.escala : { domingos: [], funcoes: [] };
+    const hojeS = ymdLocal(hoje || new Date());
+    const mesFixo = (E.domingos[0] || '').slice(0, 7);
+    const lista = docs || [], qd = qdatas || [];
+    const datasDe = mes => [...new Set([...(mes === mesFixo ? E.domingos : []), ...domingosDo(mes),
+      ...lista.filter(x => x.d.slice(0, 7) === mes).map(x => x.d), ...qd.filter(x => x.data.slice(0, 7) === mes).map(x => x.data)])].sort();
+    let mes = hojeS.slice(0, 7);
+    if (!datasDe(mes).some(d => d >= hojeS)) mes = mesSeguinte(mes);
+    const fixo = mes === mesFixo ? E : null;
+    if (!docs && !fixo) return DATA; /* sem internet e a escala fixa é de outro mês: mostra a fixa como está */
+    const domingos = datasDe(mes);
+    /* funções: as da escala fixa (na mesma ordem) + as padrão que faltarem */
+    const nomesF = (E.funcoes || []).map(f => f.f);
+    FUNCOES_PADRAO.forEach(f => { if (!nomesF.some(x => fVoz(x) === f)) nomesF.push(f); });
+    const funcoes = nomesF.map(f => { const o = fixo && (fixo.funcoes || []).find(x => x.f === f);
+      return { f, nomes: domingos.map(d => { const k = fixo ? fixo.domingos.indexOf(d) : -1; return (o && k >= 0 && o.nomes[k]) || '—'; }) }; });
+    const rotulos = Object.assign({}, (fixo && fixo.rotulos) || {});
+    qd.forEach(x => { if (x.rotulo && domingos.includes(x.data)) rotulos[x.data] = x.rotulo; });
+    lista.filter(x => x.d.slice(0, 7) === mes).sort((a, b) => a.d.localeCompare(b.d)).forEach(({ d, itens }) => {
+      const k = domingos.indexOf(d);
+      funcoes.forEach(f => f.nomes[k] = '—');
+      itens.forEach(it => {
+        const fn = fVoz(it.f); if (!fn || !it.n) return;
+        let f = funcoes.find(x => x.f === fn);
+        if (!f) { f = { f: fn, nomes: domingos.map(() => '—') }; funcoes.push(f); }
+        if (f.nomes[k] && f.nomes[k] !== '—' && f.nomes[k].split(/\s*,\s*/).includes(it.n)) return;
+        f.nomes[k] = f.nomes[k] && f.nomes[k] !== '—' ? f.nomes[k] + ', ' + it.n : it.n;
+      });
+    });
+    DATA.escala = { mes: MESES[+mes.slice(5) - 1] + ' de ' + mes.slice(0, 4), domingos, funcoes, rotulos };
+    return DATA;
+  };
+
   window.carregaRepertoriosOnline = async function (DATA) {
-    if (!C().projectId || !C().apiKey) return DATA;
+    if (!C().projectId || !C().apiKey) { try { window.montaEscalaDoMes(DATA, null, []); } catch (x) {} return DATA; }
     const key = '?pageSize=300&key=' + C().apiKey;
-    /* escala ajustada no painel (coleção escalas/AAAA-MM-DD) */
+    /* escala ajustada no painel (coleção escalas/AAAA-MM-DD) + datas do questionário do mês (questionarios/AAAA-MM) */
+    const qjP = getJSON(base() + '/questionarios' + key).catch(() => null);
     try {
-      const e = await getJSON(base() + '/escalas' + key);
-      const E = DATA.escala;
-      const MESES = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
-      const docs = ((e && e.documents) || []).map(d => { try { return { d: d.name.split('/').pop(), itens: JSON.parse(d.fields.json.stringValue).itens || [] }; } catch (x) { return null; } }).filter(Boolean);
-      if (E && Array.isArray(E.domingos) && docs.length) {
-        const hoje = new Date(), hojeS = hoje.getFullYear() + '-' + String(hoje.getMonth() + 1).padStart(2, '0') + '-' + String(hoje.getDate()).padStart(2, '0');
-        const mesFixo = (E.domingos[0] || '').slice(0, 7);
-        /* se a escala fixa já passou e há escala salva de um mês seguinte, o site passa a mostrar esse mês */
-        const prox = docs.map(x => x.d.slice(0, 7)).filter(m => m > mesFixo).sort()[0];
-        if (prox && (E.domingos[E.domingos.length - 1] || '') < hojeS) {
-          DATA.escala = { mes: MESES[+prox.slice(5) - 1] + ' de ' + prox.slice(0, 4), domingos: [], funcoes: E.funcoes.map(f => ({ f: f.f, nomes: [] })) };
-        }
-        const X = DATA.escala, mes = (X.domingos[0] || (prox || '')).slice(0, 7) || mesFixo;
-        docs.filter(x => x.d.slice(0, 7) === mes).sort((a, b) => a.d.localeCompare(b.d)).forEach(({ d, itens }) => {
-          let k = X.domingos.indexOf(d);
-          if (k < 0) { X.domingos.push(d); X.domingos.sort(); k = X.domingos.indexOf(d); X.funcoes.forEach(f => f.nomes.splice(k, 0, '—')); }
-          X.funcoes.forEach(f => f.nomes[k] = '—');
-          itens.forEach(it => {
-            const fn = /^vocal\s*\d+$/i.test(String(it.f || '').trim()) ? 'Vocal' : it.f; /* vocal sem número */
-            let f = X.funcoes.find(x => x.f === fn);
-            if (!f) { f = { f: fn, nomes: X.domingos.map(() => '—') }; X.funcoes.push(f); }
-            if (f.nomes[k] && f.nomes[k] !== '—' && f.nomes[k].split(/\s*,\s*/).includes(it.n)) return;
-            f.nomes[k] = f.nomes[k] && f.nomes[k] !== '—' ? f.nomes[k] + ', ' + it.n : it.n;
-          });
-        });
-      }
+      const [e, qj] = await Promise.all([getJSON(base() + '/escalas' + key).catch(() => null), qjP]);
+      const docs = e ? ((e.documents) || []).map(d => { try { return { d: d.name.split('/').pop(), itens: JSON.parse(d.fields.json.stringValue).itens || [] }; } catch (x) { return null; } }).filter(Boolean) : null;
+      window.montaEscalaDoMes(DATA, docs, datasQuestionarios(qj));
     } catch (x) {}
     try {
       const [j, p] = await Promise.all([getJSON(base() + '/repertorios' + key), getJSON(base() + '/pdfs' + key).catch(() => null)]);
@@ -76,7 +112,7 @@
         if (partes > 0 && DATA.publicados.includes(date)) DATA.cifras[date] = { pdf: '#pdf-online=' + date, online: true };
       }
       /* questionário de disponibilidade aberto: aviso no topo da página inicial */
-      const qj = await getJSON(base() + '/questionarios' + key).catch(() => null);
+      const qj = await qjP;
       const agora = Date.now();
       const MES = ['janeiro','fevereiro','março','abril','maio','junho','julho','agosto','setembro','outubro','novembro','dezembro'];
       for (const doc of ((qj && qj.documents) || [])) {
