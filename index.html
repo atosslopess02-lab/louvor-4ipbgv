@@ -161,7 +161,7 @@ footer{padding:40px 0 50px;color:var(--muted);font-size:.88rem}
 
 <section id="escala">
   <h2 id="esc-title">Escala</h2>
-  <p class="lead">"—" indica vaga instrumental não preenchida. O domingo em destaque é o próximo.</p>
+  <p class="lead">"—" indica vaga não preenchida. O domingo em destaque é o próximo.</p>
   <div class="tablewrap"><table id="esc-table"></table></div>
 </section>
 
@@ -284,9 +284,39 @@ const songLinks = t => {
 };
 const ICON = {'Teclado':'🎹','Violão':'🎸','Guitarra':'⚡','Baixo':'🔊','Bateria':'🥁'};
 const ico = f => `<span class="ico" aria-hidden="true">${ICON[f] || (f.startsWith('Vocal') ? '🎤' : '🎵')}</span>`;
-/* nomes de uma função no dia: 2 ou mais viram lista (um por linha); um nome só fica como texto */
-const nomesHTML = v => { const ps = String(v || '').split(/\s*,\s*/).filter(p => p && p !== '—');
-  return ps.length > 1 ? `<ul class="nomes">${ps.map(p => `<li>${esc(p)}</li>`).join('')}</ul>` : esc(v); };
+/* nomes de uma função no dia, um por item (sem as vagas "—") */
+const nomesDe = v => String(v || '').split(/\s*,\s*/).filter(p => p && p !== '—');
+/* nome curto na escala: primeiro + último nome ("HELEN KAMILA NASCIMENTO MOTA" → "Helen Mota").
+   NFKC desfaz letras "estilizadas" (𝐼𝑠𝑎𝑑𝑜𝑟𝑎 → Isadora); de/da/do/das/dos/e ficam minúsculas e nunca viram o último nome;
+   título (Pastor, Pr., Presb., Diác.…) + o nome seguinte fica como está ("Pastor Atos"). */
+const PARTIC = ['de','da','do','das','dos','e'];
+const TITULOS = ['pastor','pastora','pr','pra','presb','presbitero','diac','diacono','diaconisa','ev','evangelista','miss','missionario','missionaria'];
+const capPal = (w, i) => { const l = w.toLocaleLowerCase('pt-BR'); return i && PARTIC.includes(l) ? l : l.replace(/(^|[-'’])(\p{L})/gu, (m, a, b) => a + b.toLocaleUpperCase('pt-BR')); };
+const palavrasNome = full => String(full || '').normalize('NFKC').replace(/\s+/g, ' ').trim().split(' ').filter(Boolean).map(capPal);
+const ehTitulo = w => TITULOS.includes(norm(w).replace(/\./g, ''));
+/* k = quantos sobrenomes (do fim) entram; Infinity = nome inteiro */
+const curtoK = (full, k) => {
+  const ws = palavrasNome(full);
+  if (ws.length <= 1) return ws.join(' ');
+  if (ehTitulo(ws[0])) return k === 1 ? ws.slice(0, 2).join(' ') : ws.join(' ');
+  const resto = ws.slice(1).filter(w => !PARTIC.includes(w));
+  if (!resto.length || (k > 1 && k >= resto.length)) return ws.join(' ');
+  return [ws[0], ...resto.slice(-k)].join(' ');
+};
+/* dois nomes completos diferentes com o mesmo nome curto: usam primeiro + dois últimos (ou o nome inteiro) */
+const CURTO = {};
+{
+  const todos = [...new Set(((DATA.escala && DATA.escala.funcoes) || []).flatMap(f => (f.nomes || []).flatMap(nomesDe)).map(n => curtoK(n, Infinity)))];
+  let pend = todos, k = 1;
+  while (pend.length) {
+    const grupos = {};
+    pend.forEach(n => { const c = k > 2 ? n : curtoK(n, k); (grupos[c] = grupos[c] || []).push(n); });
+    pend = [];
+    Object.entries(grupos).forEach(([c, ns]) => { if (ns.length === 1 || k > 2) ns.forEach(n => CURTO[n] = c); else pend.push(...ns); });
+    k++;
+  }
+}
+const nomeCurto = full => { const n = curtoK(full, Infinity); return CURTO[n] || curtoK(n, 1); };
 const ymd = d => d.toISOString().slice(0,10);
 
 /* Próximo domingo */
@@ -297,8 +327,11 @@ const curIdx = dates.indexOf(cur);
 const br = d => d.slice(8,10)+'/'+d.slice(5,7);
 const dObj = new Date(cur+'T00:00:00');
 document.getElementById('nx-date').textContent = dObj.toLocaleDateString('pt-BR',{weekday:'long',day:'numeric',month:'long'});
+/* uma linha por pessoa: cada vocal (ou cada violão…) na sua própria linha */
 document.getElementById('nx-roster').innerHTML = DATA.escala.funcoes.map(f => {
-  const v = f.nomes[curIdx]; return `<dt>${ico(f.f)}${esc(f.f)}</dt><dd class="${v==='—'?'empty':''}">${nomesHTML(v)}</dd>`; }).join('');
+  const ps = nomesDe(f.nomes[curIdx]);
+  return ps.length ? ps.map(p => `<dt>${ico(f.f)}${esc(f.f)}</dt><dd>${esc(nomeCurto(p))}</dd>`).join('')
+    : `<dt>${ico(f.f)}${esc(f.f)}</dt><dd class="empty">—</dd>`; }).join('');
 const set = DATA.repertorios[cur];
 document.getElementById('nx-set').innerHTML = set ? set.map(s => `<div class="svc-title">${esc(s.culto)}</div><ul class="setlist">${
   s.itens.map(i => `<li><span class="moment">${esc(i.m)}</span><span><span class="songname">${esc(i.t)}</span>${songLinks(i.t)}</span></li>`).join('')}</ul>`).join('')
@@ -321,7 +354,13 @@ const escRot = d => { const r = rotulos[d] || (new Date(d+'T00:00:00').getDay() 
   return r ? `<small>${esc(r)}</small>` : ''; };
 document.getElementById('esc-table').innerHTML =
   `<thead><tr><th>Função</th>${dates.map((d,i)=>`<th class="${escCls(d,i)}">${br(d)}${escRot(d)}</th>`).join('')}</tr></thead><tbody>` +
-  DATA.escala.funcoes.map(f => `<tr><th>${ico(f.f)}${esc(f.f)}</th>${f.nomes.map((n,i)=>`<td class="${n==='—'?'dash ':''}${escCls(dates[i],i)}">${nomesHTML(n)}</td>`).join('')}</tr>`).join('') + '</tbody>';
+  DATA.escala.funcoes.flatMap(f => {
+    /* função com 2+ nomes num dia (ex.: Vocal) vira várias linhas iguais: a linha k mostra o k-ésimo nome de cada data, ou "—" */
+    const porData = f.nomes.map(nomesDe);
+    const N = Math.max(1, ...porData.map(l => l.length));
+    return Array.from({length: N}, (_, k) => `<tr><th>${ico(f.f)}${esc(f.f)}</th>${porData.map((l,i)=>{ const n = l[k];
+      return `<td class="${n?'':'dash '}${escCls(dates[i],i)}">${n ? esc(nomeCurto(n)) : '—'}</td>`; }).join('')}</tr>`);
+  }).join('') + '</tbody>';
 
 /* Playlists */
 document.getElementById('pls').innerHTML = DATA.playlists.map(p =>
