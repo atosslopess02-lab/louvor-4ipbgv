@@ -310,6 +310,48 @@ async function carregaFontes(){
   return fontesB64;
 }
 const DIAS = ['DOMINGO','SEGUNDA','TERÇA','QUARTA','QUINTA','SEXTA','SÁBADO'];
+const FS_MIN = 7.5;
+/* quebra as linhas maiores que "cols" caracteres; linha de acordes + linha de letra são cortadas na mesma coluna
+   para o acorde continuar em cima da sílaba certa */
+function quebraLinhas(lines, cols){
+  const out = [];
+  const lead = t => t.trim() ? t.length - t.replace(/^\s+/,'').length : Infinity;
+  const corte = (ok) => { for(let i = cols; i > cols * 0.4; i--) if(ok(i)) return i; return cols; };
+  const sozinha = l => {
+    let t = l.t, primeira = true;
+    while(t.length > cols){
+      const c = corte(i => t[i] === ' ');
+      out.push({...l, t: t.slice(0, c).replace(/\s+$/,'')});
+      t = t.slice(c); if(!l.ch) t = t.replace(/^\s+/,'');
+      primeira = false;
+    }
+    if(t.trim() || primeira) out.push({...l, t});
+  };
+  for(let k = 0; k < lines.length; k++){
+    const l = lines[k], nx = lines[k+1];
+    if(l.ch && nx && !nx.ch && nx.t.trim() && (l.t.length > cols || nx.t.length > cols)){
+      let a = l.t, b = nx.t;
+      while(a.length > cols || b.length > cols){
+        const livre = (t, i) => i >= t.length || t[i] === ' ';
+        let c = corte(i => livre(a, i) && livre(b, i));
+        if(c === cols && !(livre(a, c) && livre(b, c))) c = corte(i => livre(a, i));
+        const pa = a.slice(0, c).replace(/\s+$/,''), pb = b.slice(0, c).replace(/\s+$/,'');
+        if(pa.trim()) out.push({...l, t: pa});
+        out.push({...nx, t: pb});
+        a = a.slice(c); b = b.slice(c);
+        const n = Math.min(lead(a), lead(b));
+        if(n === Infinity){ a = ''; b = ''; break; }
+        a = a.slice(Math.min(n, a.length)); b = b.slice(Math.min(n, b.length));
+      }
+      if(a.trim()) out.push({...l, t: a});
+      if(b.trim()) out.push({...nx, t: b});
+      k++;
+      continue;
+    }
+    if(l.t.length > cols) sozinha(l); else out.push(l);
+  }
+  return out;
+}
 function montaPDF(doc, ok, date, fontesOK){
   const W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight(), M = 56, LW = W - 2*M;
   const F = fontesOK ? {tit:['Montserrat','bold'], tom:['Roboto','bold'], mono:['RobotoMono','normal'], monoB:['RobotoMono','bold']}
@@ -344,10 +386,15 @@ function montaPDF(doc, ok, date, fontesOK){
     y += 6;
     if(tomF){ font(F.tom, 8.5); doc.text('Tom: ', M, y); const w = doc.getTextWidth('Tom: '); font(F.tom, 8.5, LARANJA); doc.text(tomF, M + w, y); y += 22; } else y += 8;
     /* corpo: fonte mono, acordes laranja em negrito, letra preta */
-    const lines = s.texto ? finalLines(s) : [];
-    const maxCh = Math.max(1, ...lines.map(l => l.t.length));
+    /* espaços no fim da linha não contam para a largura */
+    const brutas = s.texto ? finalLines(s).map(l => ({...l, t: l.t.replace(/\s+$/,'')})) : [];
+    const maxCh = Math.max(1, ...brutas.map(l => l.t.length));
     font(F.mono, 10); const cw10 = doc.getTextWidth('M');
-    let fs = Math.min(9.5, 10 * LW / (maxCh * cw10));
+    /* a letra diminui para caber a linha mais comprida, mas nunca abaixo de 7,5 pt:
+       antes uma única linha muito comprida deixava a cifra inteira minúscula (o PDF parecia só ter os títulos) */
+    let fs = Math.max(FS_MIN, Math.min(9.5, 10 * LW / (maxCh * cw10)));
+    /* o que ainda não couber na largura é quebrado em mais linhas, mantendo os acordes sobre a letra */
+    const lines = quebraLinhas(brutas, Math.max(20, Math.floor(LW / (cw10 * fs / 10))));
     /* se sobrar só um pedacinho para a página seguinte, diminui a letra para caber numa página */
     const disp = H - M + 10 - y, alt = lines.length * fs * 1.32;
     if(alt > disp && alt <= disp * 1.4) fs = Math.max(7, fs * disp / alt * 0.99);
@@ -381,36 +428,54 @@ async function geraPDF(ok){
   const doc = new jspdf.jsPDF({unit:'pt', format:'a4'});
   let fontesOK = false;
   try{ const b = await carregaFontes(); FONTES.forEach((f,i) => { doc.addFileToVFS(f[0], b[i]); doc.addFont(f[0], f[1], f[2]); }); fontesOK = true; }catch(e){}
-  montaPDF(doc, ok, state.date, fontesOK);
+  try{ montaPDF(doc, ok, state.date, fontesOK); }
+  catch(e){ if(!fontesOK) throw e; /* fonte baixada com defeito: refaz com as fontes padrão do PDF */
+    const d2 = new jspdf.jsPDF({unit:'pt', format:'a4'}); montaPDF(d2, ok, state.date, false); return d2; }
   return doc;
+}
+const nomePDF = () => 'Cifras' + (state.date ? ' - ' + state.date.split('-').reverse().join('-') : '') + '.pdf';
+/* outra aba do montador (aberta pelo botão do Cifra Club) pode ter gravado cifras novas: usa sempre o rascunho mais recente */
+function recarrega(){
+  try{ const r = localStorage.getItem('montador-cifras'); if(r && r !== JSON.stringify(state)){ load(); render(); } }catch(e){}
+}
+window.addEventListener('storage', e => { if(e.key === 'montador-cifras') recarrega(); });
+document.addEventListener('visibilitychange', () => { if(document.visibilityState === 'visible') recarrega(); });
+/* músicas para o PDF; avisa se alguma está sem a cifra colada (sairia só o nome) */
+function musicasDoPDF(){
+  recarrega();
+  const ok = state.songs.filter(s => s.titulo || s.texto);
+  if(!ok.length){ toast('Adicione pelo menos uma música'); return null; }
+  const sem = ok.filter(s => !clean(s.texto).trim());
+  if(sem.length && !confirm((sem.length === ok.length ? 'Nenhuma música tem a cifra colada' : 'Estas músicas estão sem a cifra colada') + ' e vão sair só com o nome no PDF:\n\n' + sem.map(s => '• ' + (s.titulo || 'Música')).join('\n') + '\n\nCole a cifra no campo de cada música (ou use o botão "Enviar para o Montador" no Cifra Club). Gerar o PDF mesmo assim?')) return null;
+  return ok;
 }
 /* Baixar PDF: só baixa no aparelho, nunca mexe no site */
 $('#pdf').onclick = async () => {
-  const ok = state.songs.filter(s => s.titulo || s.texto);
-  if(!ok.length){ toast('Adicione pelo menos uma música'); return; }
   if(!window.jspdf){ window.print(); return; }
+  const ok = musicasDoPDF(); if(!ok) return;
   const doc = await geraPDF(ok);
-  doc.save('Cifras' + (state.date ? ' - ' + state.date.split('-').reverse().join('-') : '') + '.pdf');
+  doc.save(nomePDF());
   toast('PDF baixado');
 };
-/* Salvar PDF no site: publica o PDF na página inicial, no domingo com repertório publicado pelo administrador */
+/* Salvar PDF no site: publica na página inicial (domingo com repertório publicado pelo administrador) o mesmo PDF do botão Baixar PDF */
 $('#pdf-site').onclick = async e => {
   const b = e.currentTarget;
-  const ok = state.songs.filter(s => s.titulo || s.texto);
-  if(!ok.length){ toast('Adicione pelo menos uma música'); return; }
   if(!state.date){ toast('Escolha o domingo antes de salvar no site'); return; }
   if(!window.jspdf || !window.publicaPdfOnline){ toast('Não consigo salvar no site agora'); return; }
   let D;
   try{ D = await getSite(); }catch(err){ toast('Não consegui ler o site agora'); return; }
   if(!(D.publicados || []).includes(state.date)){ toast('O repertório deste domingo ainda não foi publicado pelo administrador'); return; }
+  const ok = musicasDoPDF(); if(!ok) return;
   const dt = state.date.split('-').reverse().join('/');
-  if(!confirm('Publicar o PDF destas cifras no site, no culto de domingo ' + dt + '?\n\nA equipe vai ver este PDF na página inicial. Se já houver um PDF desse domingo, ele será substituído.')) return;
+  if(!confirm('Publicar o PDF destas cifras (' + ok.length + ' música' + (ok.length > 1 ? 's' : '') + ') no site, no culto de domingo ' + dt + '?\n\nA equipe vai ver este PDF na página inicial. Se já houver um PDF desse domingo, ele será substituído.')) return;
   b.disabled = true;
   try{
     toast('Publicando no site…');
     const doc = await geraPDF(ok);
-    await window.publicaPdfOnline(state.date, doc.output('datauristring').split(',')[1]);
-    toast('PDF publicado na página inicial do site (' + dt + ')');
+    const u8 = new Uint8Array(doc.output('arraybuffer'));
+    let bin = ''; for(let i = 0; i < u8.length; i += 0x8000) bin += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+    await window.publicaPdfOnline(state.date, btoa(bin));
+    toast('PDF salvo no site: domingo ' + dt + ' (página inicial → Baixar todas as cifras em PDF)');
   }catch(err){ toast('Não consegui publicar no site agora'); }
   finally{ b.disabled = false; }
 };
